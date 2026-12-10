@@ -95,9 +95,6 @@ bool win_lock_flag        = false;
 bool memory_win_lock_flag = false;
 /*电量查询*/
 bool battery_consult_flag = false;
-/*双击切层*/
-uint8_t     set_layer_count;
-uint32_t    set_layer_time;
 /*白灯灯效*/
 bool        white_rgb_flag = false;
 /***********************休眠***************************/
@@ -422,7 +419,6 @@ void variable_init(void){
     blink_reset_count    = 0;
     mcu_reset_flag       = 0;
     blink_reset_time     = 0;
-    set_layer_count      = 0;
     reset_flag           = false;
     white_rgb_flag       = false;
     long_press_ble_flag  = false;
@@ -702,23 +698,6 @@ void key_pressd_update_heartbeat_time(void) {
     }
 }
 
-void toggle_layer(void){
-    if(timer_elapsed32(set_layer_time) > 200){
-        if(set_layer_count == 2){
-            if(eeconfig_read_default_layer() == 1){
-                set_single_persistent_default_layer(1);
-            }else if (eeconfig_read_default_layer() == 2) {
-                set_single_persistent_default_layer(0);
-            }else if (eeconfig_read_default_layer() == 16) {
-                set_single_persistent_default_layer(5);
-            }else if (eeconfig_read_default_layer() == 32){
-                set_single_persistent_default_layer(4);
-            }
-        }
-        set_layer_count = 0;
-    }
-}
-
 /*全键无冲切换*/
 void key_nkro_toggle(void) {
     //全键无冲带记忆
@@ -923,8 +902,6 @@ uint32_t loop_10Hz(uint32_t trigger_time, void *cb_arg) {
     wireless_connected_or_disconnected_operate();
     /*休眠*/
     sleep_mode();
-    /*默认层切换*/
-    toggle_layer();
     /*全键无冲切换*/
     key_nkro_toggle();
     /*复位*/
@@ -1174,21 +1151,6 @@ bool process_record_kb(uint16_t keycode, keyrecord_t* record) {
                 battery_consult_flag = false;
             return false;
         }
-    }
-
-    if(keycode == MO(2) || keycode == MO(3) || keycode == MO(6)||keycode == MO(7)){
-        if(record->event.pressed){
-            if(timer_elapsed32(set_layer_time) < 200){
-                if(set_layer_count != 0){
-                    set_layer_count++;
-                }
-            }
-            if(set_layer_count == 0){
-                set_layer_count = 1;
-                set_layer_time = timer_read32();
-            }
-        }
-        return true;
     }
 
     return process_record_user(keycode, record);

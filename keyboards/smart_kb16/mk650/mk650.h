@@ -41,7 +41,6 @@ void communicate_mode_toggle(void);
 void avoid_hold_key_when_usb_wakeup(void);         
 void ble_send_batt(void);
 void key_pressd_update_heartbeat_time(void);
-void toggle_layer(void);
 void key_nkro_toggle(void);
 void mode_indicator_light_init(void);
 void wireless_connected_or_disconnected_operate(void);
