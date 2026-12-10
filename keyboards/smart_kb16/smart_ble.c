@@ -653,6 +653,45 @@ static void ap2_ble_keyboard(report_keyboard_t *report) {
 
 }
 
+/*
+ * The module's NKRO frame is 0x12 bytes: report_id, mods and bits[0..15],
+ * so it only carries usages 0x00-0x7F. On the host side it is narrower
+ * still. Read on Windows, both the 2.4G dongle (I-CHIP, 056D:C077) and the
+ * module over Bluetooth (28E9:2000) declare the same two keyboard reports:
+ *   report ID 1: 6KRO, 8 modifier bits + 6 keys, any usage 0x00-0xFF
+ *   report ID 2: NKRO, a 120-bit bitmap for usages 0x00-0x77 only
+ * So keys from 0x78 up (KC_STOP..KC_KB_MUTE, KC_INT1-9, KC_LNG1-9, ...)
+ * never reach the host through NKRO. Send those in a 6KRO frame next to
+ * it instead, with no mods so the two frames never disagree on modifiers.
+ * Mod-taps on KC_LNG1/KC_LNG2 sent this way work on 2.4G and Bluetooth.
+ *
+ * Sending the full 32-byte report_nkro_t (length 0x20) does not work: tested
+ * on the 2.4G dongle, the module then drops every key, not only those above
+ * 0x7F. Keep the frame at 0x12.
+ */
+#define AP2_NKRO_FRAME_SIZE 0x12
+#define AP2_NKRO_FIRST_6KRO_USAGE 0x78
+
+static uint8_t ap2_high_keys[KEYBOARD_REPORT_KEYS];
+
+static void ap2_send_high_keys(const report_nkro_t *report)
+{
+    report_keyboard_t high = {0};
+    uint8_t           n    = 0;
+
+    for (uint16_t usage = AP2_NKRO_FIRST_6KRO_USAGE; usage < NKRO_REPORT_BITS * 8 && n < KEYBOARD_REPORT_KEYS; usage++) {
+        if (report->bits[usage / 8] & (1 << (usage % 8))) {
+            high.keys[n++] = usage;
+        }
+    }
+
+    if (memcmp(high.keys, ap2_high_keys, sizeof(ap2_high_keys)) == 0) {
+        return;
+    }
+    memcpy(ap2_high_keys, high.keys, sizeof(ap2_high_keys));
+    ap2_ble_keyboard(&high);
+}
+
 static void ap2_send_nkro(report_nkro_t *report)
 {
 
@@ -670,8 +709,8 @@ static void ap2_send_nkro(report_nkro_t *report)
        
   
             uart_write(0x55);
-            uart_write(0x12);  //nkro_report should be 0x20(32)
-            uart_transmit((uint8_t *)report,0x12);
+            uart_write(AP2_NKRO_FRAME_SIZE);  //nkro_report should be 0x20(32)
+            uart_transmit((uint8_t *)report,AP2_NKRO_FRAME_SIZE);
 
 
 //防止宏录制异常，更新心跳包计数以及一二级时间
@@ -699,6 +738,8 @@ static void ap2_send_nkro(report_nkro_t *report)
                }
           }
           keyboard_delay_send_code_time = timer_read32();
+
+          ap2_send_high_keys(report);
     }
 
 }
