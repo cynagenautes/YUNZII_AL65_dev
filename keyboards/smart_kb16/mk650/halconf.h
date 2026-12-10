@@ -24,4 +24,9 @@
 #define HAL_USE_PWM    TRUE
 #define HAL_USE_SERIAL TRUE
 
+#ifdef SMART_BLE_SNIFF
+// Room for what the module sends while a report send is waiting.
+#    define SERIAL_BUFFERS_SIZE 256
+#endif
+
 #include_next <halconf.h>
