@@ -31,7 +31,13 @@
 #include "quantum.h"
 #include "uart.h"
 #include "print.h"
+#include "usb_main.h"
+#include "smart_ble.h"
 
+extern enum kb_mode_t kb_mode;
+extern bool           wireless_connected;
+
+#define SNIFF_STATUS_MS 5000
 #define SNIFF_FRAME_BYTES 24
 #define SNIFF_RECORDS 64
 #define SNIFF_IDLE_MS 2
@@ -55,6 +61,7 @@ static sniff_record_t records[SNIFF_RECORDS];
 static uint8_t        rec_head, rec_tail;
 static uint16_t       rec_dropped;
 static sniff_line_t   lines[SNIFF_DIRS];
+static uint32_t       tx_bytes, rx_bytes;
 
 static void push_record(const sniff_record_t *rec) {
     uint8_t next = (rec_head + 1) % SNIFF_RECORDS;
@@ -84,6 +91,12 @@ static bool line_is_complete_frame(const sniff_line_t *line) {
 
 static void sniff_byte(uint8_t dir, uint8_t c) {
     sniff_line_t *line = &lines[dir];
+
+    if (dir == SNIFF_TX) {
+        tx_bytes++;
+    } else {
+        rx_bytes++;
+    }
 
     /* A new header, or the end of a run of zeros, starts a new frame. */
     if (line->rec.count > 0 && ((c == 0x55 && line->rec.data[0] != 0x55) || (line_is_zero_run(line) && c != 0x00))) {
@@ -176,10 +189,15 @@ static void print_record(const sniff_record_t *rec) {
 }
 
 void housekeeping_task_kb(void) {
-    static bool banner = false;
-    if (!banner && timer_read32() > 3000) {
-        uprintf("smart_ble sniff: T = MCU->module, R = module->MCU, E = UART error flags (hex), D = records dropped\n");
-        banner = true;
+    /*
+     * Print a status line every few seconds, even with no UART traffic, so
+     * a console opened late still shows the build is running, and which
+     * mode it is in. In USB mode the module is stopped and stays silent.
+     */
+    static uint32_t status_timer = 0;
+    if (timer_elapsed32(status_timer) >= SNIFF_STATUS_MS) {
+        status_timer = timer_read32();
+        uprintf("sniff: mode=%s link=%s usb=%s tx=%lu rx=%lu (T = MCU->module, R = module->MCU, E = UART errors, D = dropped)\n", kb_mode == KB_MODE_USB ? "USB" : kb_mode == KB_MODE_BLE ? "BT" : kb_mode == KB_MODE_24G ? "2.4G" : "?", wireless_connected ? "up" : "down", USB_DRIVER.state == USB_ACTIVE ? "active" : USB_DRIVER.state == USB_SUSPENDED ? "suspended" : "other", tx_bytes, rx_bytes);
     }
 
     check_uart_errors();
