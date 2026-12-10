@@ -869,7 +869,7 @@ void keyboard_post_init_kb(void) {
     keymap_config.nkro           = variable_data.eeconfig_nkro_flag;
     eeconfig_update_keymap(keymap_config.raw);
     /*mac层关闭锁win*/
-    if(eeconfig_read_default_layer() == 8 || eeconfig_read_default_layer() == 16){
+    if(eeconfig_read_default_layer() == (1 << MAC_BASE) || eeconfig_read_default_layer() == (1 << MAC_FROW)){
         if(win_lock_flag == true){
             win_lock_flag = false;
             memory_win_lock_flag = true;
