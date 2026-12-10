@@ -41,7 +41,7 @@ extern bool           wireless_connected;
 #define SNIFF_FRAME_BYTES 24
 #define SNIFF_RECORDS 64
 #define SNIFF_IDLE_MS 2
-#define SNIFF_PRINT_PER_TASK 4
+#define SNIFF_PRINT_INTERVAL_MS 4
 
 enum { SNIFF_TX, SNIFF_RX, SNIFF_DIRS };
 
@@ -214,7 +214,14 @@ void housekeeping_task_kb(void) {
         push_record(&rec);
     }
 
-    for (uint8_t i = 0; i < SNIFF_PRINT_PER_TASK && rec_tail != rec_head; i++) {
+    /*
+     * The console sends 32 bytes per USB frame from a 256-byte buffer and
+     * drops what does not fit, which cut a line in two in the first test.
+     * A line is up to about 80 bytes, so print one every few ms.
+     */
+    static uint16_t print_timer = 0;
+    if (rec_tail != rec_head && timer_elapsed(print_timer) >= SNIFF_PRINT_INTERVAL_MS) {
+        print_timer = timer_read();
         print_record(&records[rec_tail]);
         rec_tail = (rec_tail + 1) % SNIFF_RECORDS;
     }
