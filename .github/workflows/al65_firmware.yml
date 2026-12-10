@@ -1,10 +1,12 @@
 # YUNZII AL65 firmware build: `make smart_kb16/mk650:via` with ARM GNU
 # Toolchain 12.3.rel1 (the GCC whose output is closest to the official V0104
 # binary), the same .bin that QMK Toolbox flashes through the stm32duino
-# bootloader.
+# bootloader, and the VIA definition checked against that build.
 #
-#   - push to any branch touching the firmware: build, files as a workflow
-#     artifact (Actions run page, kept 14 days)
+#   - push to any branch touching the firmware: build, check the VIA JSON
+#     (keyboards/smart_kb16/mk650/al65_via.json) against the built ELF with
+#     util/al65/check_via_json.py, files as a workflow artifact (Actions run
+#     page, kept 14 days)
 #   - push to master: also replace the rolling prerelease "nightly" (tag moved
 #     to the built commit), so the firmware of the latest master always stays
 #     downloadable from the Releases page
@@ -26,6 +28,7 @@ on:
       - "Makefile"
       - "paths.mk"
       - "requirements.txt"
+      - "util/al65/**"
       - ".gitmodules"
       - ".github/workflows/al65_firmware.yml"
   workflow_dispatch:
@@ -105,6 +108,11 @@ jobs:
           arm-none-eabi-gcc --version | head -1
           make "$KEYBOARD:$KEYMAP" SKIP_GIT=yes -j"$(nproc)"
 
+      # The hand-written VIA definition must still describe this build: USB
+      # IDs, matrix, custom keycodes and lighting effects (see the script).
+      - name: VIA JSON matches the firmware
+        run: uv run --no-project python util/al65/check_via_json.py
+
       - name: Collect files
         run: |
           base=$(echo "${KEYBOARD}_${KEYMAP}" | tr / _)
@@ -112,8 +120,9 @@ jobs:
           cp "$base.bin"            dist/yunzii_al65_via.bin
           cp ".build/$base.elf"     dist/yunzii_al65_via.elf
           cp ".build/$base.map"     dist/yunzii_al65_via.map
+          cp keyboards/smart_kb16/mk650/al65_via.json dist/al65_via.json
           dfu-suffix --check dist/yunzii_al65_via.bin
-          cd dist && sha256sum yunzii_al65_via.bin | tee SHA256SUMS
+          cd dist && sha256sum yunzii_al65_via.bin al65_via.json | tee SHA256SUMS
           {
             echo "### Firmware (\`${GITHUB_SHA::7}\`)"
             echo '```'
@@ -158,6 +167,7 @@ jobs:
             echo "| File | Use |"
             echo "|---|---|"
             echo "| \`yunzii_al65_via.bin\` | Flash with QMK Toolbox, the same way as the official \`YUNZII_AL65_RESET_V0104_20241207.bin\` (stm32duino bootloader, DFU suffix 1EAF:0003) |"
+            echo "| \`al65_via.json\` | VIA definition for this firmware (VIA, Settings: Show Design tab on; Design tab: Load Draft Definition). Checked against this build by CI |"
             echo
             echo "Notes:"
             echo "- The VIA keymap, macros and lighting settings are reset to the defaults whenever the build date differs from the firmware on the keyboard (QMK's VIA EEPROM check uses the build date)."
@@ -169,7 +179,7 @@ jobs:
           } > notes.md
           # replace the previous nightly: release and its tag
           gh release delete nightly --repo "$GITHUB_REPOSITORY" --cleanup-tag -y || true
-          gh release create nightly yunzii_al65_via.bin SHA256SUMS \
+          gh release create nightly yunzii_al65_via.bin al65_via.json SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "Firmware nightly (master ${GITHUB_SHA::7}, $date)" \
