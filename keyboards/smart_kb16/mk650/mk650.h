@@ -9,6 +9,22 @@
 #define PRF_MODE     C14
 #define EN_BACKLIT   A7
 
+/*
+ * Layer layout. mk650.c switches between the Windows and Mac halves with
+ * KC_WIN/KC_MAC, so every keymap must keep this order. _FROW layers put
+ * F1-F12 on the number row; the _FN layers are their Fn layers.
+ */
+enum layers {
+    WIN_BASE,
+    WIN_FROW,
+    WIN_FN,
+    WIN_FROW_FN,
+    MAC_BASE,
+    MAC_FROW,
+    MAC_FN,
+    MAC_FROW_FN,
+};
+
 enum custom_keycodes {
 #ifdef VIA_ENABLE
 //    KC_USB = QK_USER,

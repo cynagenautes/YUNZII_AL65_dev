@@ -1,4 +1,4 @@
-# YUNZII AL65 firmware build: `make smart_kb16/mk650:via` with ARM GNU
+# YUNZII AL65 firmware build: `make smart_kb16/mk650:default` with ARM GNU
 # Toolchain 12.3.rel1 (the GCC whose output is closest to the official V0104
 # binary), the same .bin that QMK Toolbox flashes through the stm32duino
 # bootloader, and the VIA definition checked against that build.
@@ -44,7 +44,7 @@ concurrency:
 
 env:
   KEYBOARD: smart_kb16/mk650
-  KEYMAP: via
+  KEYMAP: default
   ARM_TOOLCHAIN: arm-gnu-toolchain-12.3.rel1-x86_64-arm-none-eabi
   ARM_TOOLCHAIN_URL: https://developer.arm.com/-/media/Files/downloads/gnu/12.3.rel1/binrel/arm-gnu-toolchain-12.3.rel1-x86_64-arm-none-eabi.tar.xz
   ARM_TOOLCHAIN_SHA256: 12a2815644318ebcceaf84beabb665d0924b6e79e21048452c5331a56332b309

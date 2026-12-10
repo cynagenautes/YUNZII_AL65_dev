@@ -1019,10 +1019,10 @@ bool process_record_kb(uint16_t keycode, keyrecord_t* record) {
     /*切mac层*/
     if(keycode == KC_MAC){
         if(record->event.pressed){
-            if(eeconfig_read_default_layer() == 1){
-                set_single_persistent_default_layer(4);
-            }else if (eeconfig_read_default_layer() == 2) {
-                set_single_persistent_default_layer(5);
+            if(eeconfig_read_default_layer() == (1 << WIN_BASE)){
+                set_single_persistent_default_layer(MAC_BASE);
+            }else if (eeconfig_read_default_layer() == (1 << WIN_FROW)) {
+                set_single_persistent_default_layer(MAC_FROW);
             }
             if(win_lock_flag == true){
                 win_lock_flag        = false;
@@ -1034,10 +1034,10 @@ bool process_record_kb(uint16_t keycode, keyrecord_t* record) {
     /*切win层*/
     if(keycode == KC_WIN){
         if(record->event.pressed){
-            if(eeconfig_read_default_layer() == 16){
-                set_single_persistent_default_layer(0);
-            }else if (eeconfig_read_default_layer() == 32) {
-                set_single_persistent_default_layer(1);
+            if(eeconfig_read_default_layer() == (1 << MAC_BASE)){
+                set_single_persistent_default_layer(WIN_BASE);
+            }else if (eeconfig_read_default_layer() == (1 << MAC_FROW)) {
+                set_single_persistent_default_layer(WIN_FROW);
             }
             if(memory_win_lock_flag == true){
                 win_lock_flag        = true;
