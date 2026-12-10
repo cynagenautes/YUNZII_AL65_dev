@@ -103,7 +103,6 @@ bool        white_rgb_flag = false;
 #define     RGB_MATRIX_WIRELESS_TIME    600000  // 10分钟一级休眠版本
 #define     PACKET_SEND_TIME            RGB_MATRIX_WIRELESS_TIME/8000+1
 /*USB跟随休眠*/
-bool     usb_wakeup_send_code_flag;
 uint8_t  release_count    = 0;  // usb休眠唤醒添加释放包，防止hold键
 uint8_t  usb_suspend_flag = 2;  // usb检测到suspend标志位;0：ACTIVE和在USB模式下;1:SUSPEND和在USB模式下;2:不在0,1的情况；
 uint32_t usb_suspend_time;      // usb检测到suspend计时
@@ -111,8 +110,6 @@ uint32_t wakeup_count;
 /*无线模式超时休眠*/
 bool     wakeup_first_sleep_flag      = false;
 uint32_t wakeup_first_sleep_time;
-/*2.4G跟随休眠*/
-bool     sleep_24G_flag = false; /*2.4G进入休眠标志位*/
 /*休眠关灯标志位*/
 bool     enable_rgb_pin_flag  = false;
 uint8_t  rgb_matrix_off_state = 0;
@@ -273,10 +270,6 @@ void mode_indicator_light_init(void) {
             rgb_matrix_set_color(48, 0, 144, 0);
         }else {
             rgb_matrix_off_state &= ~(0x01 << 2);
-        }
-        if (sleep_24G_flag == true) {
-            tap_code16(KC_F24);
-            sleep_24G_flag = false;
         }
     }else {
         rgb_matrix_off_state &= ~(0x03 << 1);
@@ -611,14 +604,12 @@ void sleep_mode(void) {
         if (get_plug_mode() == true && kb_mode == KB_MODE_USB) {
             if (usb_suspend_flag == 1) {
                 usb_suspend_power_down();
-                usb_wakeup_send_code_flag = true;
             }
         }
     }
     /*2.4G跟随休眠*/
     if (suspend == true) {
         Second_Level_Sleep();
-        sleep_24G_flag = true;
         suspend        = false;
     }
     /*无线连接上了无操作超时*/
@@ -707,13 +698,16 @@ void key_nkro_toggle(void) {
     }
 }
 
-/*防止usb唤醒hold键*/
+/*
+ * Send empty reports after a USB wakeup so no key stays held.
+ *
+ * The vendor code also tapped KC_F24 here, and in the 2.4G reconnect path,
+ * so the host saw input right after waking. It went even when the host woke
+ * by itself, and F24 can be bound on the host. QMK upstream sends no extra
+ * input after a remote wakeup, so neither do we.
+ */
 void avoid_hold_key_when_usb_wakeup(void) {
     if(USB_DRIVER.state == USB_ACTIVE){
-        if(usb_wakeup_send_code_flag == true){
-            tap_code16(KC_F24);
-            usb_wakeup_send_code_flag = false;
-        }
         if(release_count){
             if(wakeup_count == 0){
                 if (keymap_config.nkro == 1) {
