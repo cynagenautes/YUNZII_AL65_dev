@@ -32,6 +32,10 @@
 #include "timer.h"
 #include "wait.h"
 #include "version.h" // for QMK_BUILDDATE used in EEPROM magic
+#include "smart_ble.h"
+
+bool                             rgb_matrix_off_flag = false;
+bool                             rgblight_off_flag   = false;
 
 #if defined(AUDIO_ENABLE)
 #    include "audio.h"
@@ -608,11 +612,13 @@ void via_qmk_rgblight_set_value(uint8_t *data) {
         }
         case id_qmk_rgblight_effect: {
             if (value_data[0] == 0) {
-                rgblight_disable_noeeprom();
+                rgblight_off_flag = true;
             } else {
-                rgblight_enable_noeeprom();
+                rgblight_off_flag = false;
                 rgblight_mode_noeeprom(value_data[0]);
             }
+            variable_data.eeconfig_rgblight_off_flag = rgblight_off_flag;
+            eeconfig_update_kb_datablock(&variable_data);
             break;
         }
         case id_qmk_rgblight_effect_speed: {
@@ -696,11 +702,13 @@ void via_qmk_rgb_matrix_set_value(uint8_t *data) {
         }
         case id_qmk_rgb_matrix_effect: {
             if (value_data[0] == 0) {
-                rgb_matrix_disable_noeeprom();
+                rgb_matrix_off_flag =  true;
             } else {
-                rgb_matrix_enable_noeeprom();
+                rgb_matrix_off_flag =  false;
                 rgb_matrix_mode_noeeprom(value_data[0]);
             }
+            variable_data.eeconfig_rgb_matrix_off_flag = rgb_matrix_off_flag;
+            eeconfig_update_kb_datablock(&variable_data);
             break;
         }
         case id_qmk_rgb_matrix_effect_speed: {

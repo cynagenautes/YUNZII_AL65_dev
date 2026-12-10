@@ -32,6 +32,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "sendchar.h"
 #include "eeconfig.h"
 #include "action_layer.h"
+#include "smart_ble.h"
 #ifdef BOOTMAGIC_ENABLE
 #    include "bootmagic.h"
 #endif
@@ -744,6 +745,12 @@ void keyboard_task(void) {
 #endif
 
     led_task();
+
+        //增加module升级
+#ifdef  Module_Updata
+Module_UpdataHandle();
+#endif
+
 
 #ifdef OS_DETECTION_ENABLE
     os_detection_task();

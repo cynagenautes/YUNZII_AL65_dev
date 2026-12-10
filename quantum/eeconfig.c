@@ -4,6 +4,12 @@
 #include "eeprom.h"
 #include "eeconfig.h"
 #include "action_layer.h"
+#include "quantum.h"
+#include "smart_ble.h"
+
+
+uint32_t last_ble_mode = 1;
+bool last_higher_blink_flag;
 
 #if defined(EEPROM_DRIVER)
 #    include "eeprom_driver.h"
@@ -33,9 +39,14 @@ __attribute__((weak)) void eeconfig_init_user(void) {
 __attribute__((weak)) void eeconfig_init_kb(void) {
 #if (EECONFIG_KB_DATA_SIZE) == 0
     // Reset Keyboard EEPROM value to blank, rather than to a set value
-    eeconfig_update_kb(0);
 #endif
-
+    variable_data.eeconfig_last_wireless_mode    = last_ble_mode;
+    variable_data.eeconfig_higher_blink_flag     = last_higher_blink_flag;
+    variable_data.eeconfig_nkro_flag             = 1;
+    variable_data.eeconfig_rgb_matrix_off_flag   = false;
+    variable_data.eeconfig_rgblight_off_flag     = false;
+    variable_data.eeconfig_win_lock_flag         = false;
+    eeconfig_update_kb_datablock(&variable_data);
     eeconfig_init_user();
 }
 
@@ -43,6 +54,12 @@ __attribute__((weak)) void eeconfig_init_kb(void) {
  * FIXME: needs doc
  */
 void eeconfig_init_quantum(void) {
+    
+    eeconfig_read_kb_datablock(&variable_data);
+    if (variable_data.eeconfig_last_wireless_mode != 0) {
+        last_ble_mode = variable_data.eeconfig_last_wireless_mode;
+    }
+    last_higher_blink_flag = variable_data.eeconfig_higher_blink_flag;
 #if defined(EEPROM_DRIVER)
     eeprom_driver_erase();
 #endif

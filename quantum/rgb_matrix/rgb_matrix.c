@@ -29,6 +29,8 @@
 
 #include <lib/lib8tion/lib8tion.h>
 
+extern void rgblight_indicators_advanced_kb(void);
+
 #ifndef RGB_MATRIX_CENTER
 const led_point_t k_rgb_matrix_center = {112, 32};
 #else
@@ -333,7 +335,7 @@ static void rgb_task_render(uint8_t effect) {
         rgb_task_state = FLUSHING;
         if (!rgb_effect_params.init && effect == RGB_MATRIX_NONE) {
             // We only need to flush once if we are RGB_MATRIX_NONE
-            rgb_task_state = SYNCING;
+            // rgb_task_state = SYNCING;  //keep flush wehn RGB_MATRIX_NONE to update RGBLIGHT  ..JackyJia..
         }
     }
 }
@@ -343,6 +345,50 @@ static void rgb_task_flush(uint8_t effect) {
     rgb_last_effect = effect;
     rgb_last_enable = rgb_matrix_config.enable;
 
+    //use MATRIX LEDS  as RGBLIGHT LEDS ..JackyJia
+    // extern rgb_led_t led[RGBLIGHT_LED_COUNT];
+    // for (uint8_t i=0;i<RGBLIGHT_LED_COUNT;i++)
+    //     rgb_matrix_set_color(i, led[i].r,led[i].g,led[i].b);
+    //use MATRIX LEDS  as RGBLIGHT LEDS ..JackyJia
+
+
+    extern rgb_led_t led[RGBLIGHT_LED_COUNT];
+    #ifdef RGBLIGHT_LED_MAP
+        const uint8_t led_map[] PROGMEM = RGBLIGHT_LED_MAP;
+        rgb_led_t led0[RGBLIGHT_LED_COUNT];
+        for (uint8_t i = 0; i < RGBLIGHT_LED_COUNT; i++) {
+            led0[i] = led[pgm_read_byte(&led_map[i])];
+            rgb_matrix_set_color(68+i, led0[i].r , led0[i].g, led0[i].b);
+        }
+    #else
+        for (uint8_t i = 0; i < RGBLIGHT_LED_COUNT; i++) {
+            if(i < 80){
+                rgb_matrix_set_color(68+i, led[i].r, led[i].g, led[i].b);
+            }else {
+                switch (i) {
+                    case 80:
+                        rgb_matrix_set_color(68+i, led[i-53].r, led[i-53].g, led[i-53].b);
+                        break;
+                    case 81:
+                        rgb_matrix_set_color(68+i, led[i-55].r, led[i-55].g, led[i-55].b);
+                        break;
+                    case 82:
+                        rgb_matrix_set_color(68+i, led[i-57].r, led[i-57].g, led[i-57].b);
+                        break;
+                    case 83:
+                        rgb_matrix_set_color(68+i, led[i-59].r, led[i-59].g, led[i-59].b);
+                        break;
+                    case 84:
+                        rgb_matrix_set_color(68+i, led[i-60].r, led[i-60].g, led[i-60].b);
+                        break;
+                    default:
+                        break;
+                }
+            } 
+        }
+    #endif
+    
+    rgblight_indicators_advanced_kb();
     // update pwm buffers
     rgb_matrix_update_pwm_buffers();
 
@@ -569,6 +615,7 @@ void rgb_matrix_step_reverse(void) {
 
 void rgb_matrix_sethsv_eeprom_helper(uint16_t hue, uint8_t sat, uint8_t val, bool write_to_eeprom) {
     if (!rgb_matrix_config.enable) {
+        rgb_matrix_indicators_advanced_kb(0,68);
         return;
     }
     rgb_matrix_config.hsv.h = hue;

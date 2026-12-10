@@ -98,7 +98,7 @@
  * PB10    - Push Pull output  (USB switch).
  */
 #define VAL_GPIOBCRL            0x88888888      /*  PB7...PB0 */
-#define VAL_GPIOBCRH            0x88888388      /* PB15...PB8 */
+#define VAL_GPIOBCRH            0x08888388      /* PB15...PB8 */
 #define VAL_GPIOBODR            0xFFFFFFFF
 
 /*
@@ -106,7 +106,7 @@
  * Everything input with pull-up except:
  * PC13    - Push Pull output  (LED).
  */
-#define VAL_GPIOCCRL            0x88888888      /*  PC7...PC0 */
+#define VAL_GPIOCCRL            0x80888888      /*  PC7...PC0 */
 #define VAL_GPIOCCRH            0x88388888      /* PC15...PC8 */
 #define VAL_GPIOCODR            0xFFFFFFFF
 

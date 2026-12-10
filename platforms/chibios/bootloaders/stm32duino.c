@@ -19,10 +19,10 @@
 #include <ch.h>
 
 __attribute__((weak)) void bootloader_jump(void) {
+    BKP->DR10 = RTC_BOOTLOADER_JUST_UPLOADED;
     NVIC_SystemReset();
 }
 
 __attribute__((weak)) void mcu_reset(void) {
-    BKP->DR10 = RTC_BOOTLOADER_JUST_UPLOADED;
     NVIC_SystemReset();
 }

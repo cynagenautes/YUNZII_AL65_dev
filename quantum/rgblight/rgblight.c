@@ -1037,9 +1037,21 @@ static void rgblight_effect_dummy(animation_status_t *anim) {
             rgblight_status.timer_enabled);
     dprintf("last_timer = %d\n",anim->last_timer);
     **/
+   static uint32_t tt = 0;
+   // store time of last refresh
+   if(timer_elapsed32(tt) >  100)
+   {
+     rgblight_set();
+     tt = timer_read32();
+   }
+  
 }
 
-void rgblight_timer_task(void) {
+void rgblight_timer_task(void) 
+{
+    if (rgblight_status.base_mode == RGBLIGHT_MODE_STATIC_LIGHT) { // dummy
+           rgblight_effect_dummy(&animation_status);
+        }
     if (rgblight_status.timer_enabled) {
         effect_func_t effect_func   = rgblight_effect_dummy;
         uint16_t      interval_time = 2000; // dummy interval
@@ -1047,10 +1059,9 @@ void rgblight_timer_task(void) {
         animation_status.delta      = delta;
 
         // static light mode, do nothing here
-        if (1 == 0) { // dummy
-        }
+
 #    ifdef RGBLIGHT_EFFECT_BREATHING
-        else if (rgblight_status.base_mode == RGBLIGHT_MODE_BREATHING) {
+         if (rgblight_status.base_mode == RGBLIGHT_MODE_BREATHING) {
             // breathing mode
             interval_time = get_interval_time(&RGBLED_BREATHING_INTERVALS[delta], 1, 100);
             effect_func   = rgblight_effect_breathing;

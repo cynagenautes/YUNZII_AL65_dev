@@ -147,10 +147,10 @@ static void init(void) {
 }
 
 static void flush(void) {
-    if (ws2812_dirty) {
+    // if (ws2812_dirty) {
         ws2812_setleds(rgb_matrix_ws2812_array, WS2812_LED_COUNT);
         ws2812_dirty = false;
-    }
+    // }
 }
 
 // Set an led in the buffer to a color
