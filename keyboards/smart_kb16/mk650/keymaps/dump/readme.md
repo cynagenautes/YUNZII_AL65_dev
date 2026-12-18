@@ -28,7 +28,9 @@ make smart_kb16/mk650:dump
    qmk console > dump.log
    ```
 
-   QMK Toolbox のコンソール出力をコピーしてファイルに保存したものでも使えます。
+   QMK Toolbox を使う場合は、メニューの Tools → HID Console で開くウィンドウに
+   出力が表示されます (メインウィンドウには出ません)。そこで AL65 Keyboard を選び、
+   1 分ほど待ってから全文をコピーしてテキストファイルに保存したものでも使えます。
 
    Windows では QMK MSYS のシェルで同じコマンドを使えます。PowerShell 5.1 の `>` は
    UTF-16 で保存しますが、`dump2bin.py` はそのまま読めます。
