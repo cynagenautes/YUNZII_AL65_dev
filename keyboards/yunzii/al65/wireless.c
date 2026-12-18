@@ -42,22 +42,54 @@ static uint8_t         mode = AL65_MODE_NONE;
 static enum link_state link;
 static uint32_t        link_since;
 
-/* ---- Saved: the Bluetooth host last used ---- */
+/* ---- Saved: the Bluetooth host last used, pairing after a reset ----
+ *
+ * A settings reset (AL_RST, or any eeconfig_init()) keeps the Bluetooth
+ * host, and one made while pairing pairs again once the keyboard is back,
+ * as the vendor firmware does (eeconfig_init_kb() keeping last_ble_mode and
+ * higher_blink_flag, communicate_mode_toggle()). QMK erases the settings
+ * before it fills in this block, so they come from a copy kept here. */
 
 typedef struct {
-    uint8_t bt_host; // 1-3
+    uint8_t bt_host;          // 1-3
+    uint8_t pair_after_reset; // 1: reset while pairing, pair at the next start
 } al65_saved_t;
 _Static_assert(sizeof(al65_saved_t) <= EECONFIG_KB_DATA_SIZE, "fits the kb datablock");
 
+static al65_saved_t saved;
+static bool         saved_loaded;
+
+static al65_saved_t *saved_data(void) {
+    if (!saved_loaded) {
+        saved_loaded = true;
+        eeconfig_read_kb_datablock(&saved, 0, sizeof(saved));
+    }
+    return &saved;
+}
+
+static void save(void) {
+    eeconfig_update_kb_datablock(saved_data(), 0, sizeof(saved));
+}
+
 static uint8_t saved_bt_host(void) {
-    al65_saved_t s;
-    eeconfig_read_kb_datablock(&s, 0, sizeof(s));
-    return s.bt_host >= MODULE_BT1 && s.bt_host <= MODULE_BT3 ? s.bt_host : MODULE_BT1;
+    uint8_t host = saved_data()->bt_host;
+    return host >= MODULE_BT1 && host <= MODULE_BT3 ? host : MODULE_BT1;
 }
 
 static void save_bt_host(uint8_t host) {
-    al65_saved_t s = {.bt_host = host};
-    eeconfig_update_kb_datablock(&s, 0, sizeof(s));
+    saved_data()->bt_host = host;
+    save();
+}
+
+/* QMK's settings reset: the defaults, but the same Bluetooth host */
+void eeconfig_init_kb_datablock(void) {
+    al65_saved_t s = {
+        .bt_host          = saved_loaded ? saved.bt_host : 0,
+        .pair_after_reset = link == LINK_PAIRING,
+    };
+    saved        = s;
+    saved_loaded = true;
+    save();
 }
 
 /* ---- Mode switch ---- */
@@ -75,6 +107,16 @@ static void set_link(enum link_state l) {
 
 static void enter_mode(uint8_t m) {
     mode = m;
+    if (saved_data()->pair_after_reset) {
+        saved.pair_after_reset = false; // once, whatever the mode (vendor)
+        save();
+        if (m == AL65_MODE_BT || m == AL65_MODE_24G) {
+            module_pair(m == AL65_MODE_BT ? saved_bt_host() : MODULE_24G);
+            set_link(LINK_PAIRING);
+            connection_set_host_noeeprom(CONNECTION_HOST_BLUETOOTH);
+            return;
+        }
+    }
     switch (m) {
         case AL65_MODE_USB:
             module_stop();
