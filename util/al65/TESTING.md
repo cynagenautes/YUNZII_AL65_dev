@@ -52,8 +52,11 @@ movement from rest is sent (the vendor's bug above).
 
 ## QMK unit tests
 
-Everything outside `keyboards/`, `util/al65/` and `.github/` is QMK master,
-unchanged: the vendor's changes to the core were dropped with the merge.
+Everything outside `keyboards/`, `util/al65/` and `.github/` is QMK master:
+the vendor's changes to the core were dropped with the merge. The one
+change since: `tmk_core/protocol/usb_descriptor.h` lets a keyboard set
+`RAW_EPSIZE` (`#ifndef`), for the AL65's 64-byte raw HID (module firmware
+update relay, issue #8).
 
 ## Renode
 
