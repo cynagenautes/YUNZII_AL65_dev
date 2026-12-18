@@ -37,3 +37,8 @@
  * and a layout number: settings of another version are reset at boot. */
 #define EECONFIG_KB_DATA_SIZE 4
 #define EECONFIG_KB_DATA_VERSION 0x414C3601UL
+
+/* Raw HID (VIA) reports of 64 bytes, as the vendor firmware: its tool that
+ * updates the wireless module's firmware through the keyboard sends 64-byte
+ * packets (module.c, module_relay_*). VIA works with either size. */
+#define RAW_EPSIZE 64

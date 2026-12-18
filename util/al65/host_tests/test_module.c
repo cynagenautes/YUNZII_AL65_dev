@@ -270,6 +270,91 @@ static void test_keepalive(void) {
     TX_IS(0, 0, 0, 0, 0);
 }
 
+
+/* ---- Module firmware update relay, the vendor's frames (issue #8) ---- */
+
+static uint8_t relay_got[64];
+static uint8_t relay_len;
+static int     relay_count;
+void           module_relay_from_module(const uint8_t *payload, uint8_t len) {
+    memcpy(relay_got, payload, len);
+    relay_len = len;
+    relay_count++;
+}
+
+static void packet(uint8_t *p, uint8_t cmd) {
+    for (int i = 0; i < 64; i++) p[i] = (uint8_t)(0x80 + i);
+    p[0] = 0x0A;
+    p[1] = cmd;
+}
+
+static void test_relay_to_module(void) {
+    uint8_t p[64], frame[66];
+
+    /* connect (0x55) and 0x00: wake-up bytes first */
+    fake_uart_reset();
+    packet(p, 0x55);
+    CHECK(module_relay_to_module(p));
+    CHECK_EQ(count_zeros(0), 60);
+    frame[0] = 0x55;
+    frame[1] = 0x40;
+    memcpy(frame + 2, p, 64);
+    CHECK_BYTES(fake_uart_tx + 60, fake_uart_tx_len - 60, frame, sizeof(frame));
+
+    /* data (0x10): the frame only */
+    fake_uart_reset();
+    packet(p, 0x10);
+    CHECK(module_relay_to_module(p));
+    memcpy(frame + 2, p, 64);
+    CHECK_BYTES(fake_uart_tx, fake_uart_tx_len, frame, sizeof(frame));
+
+    /* DFU start (0x02): the vendor copied 28 bytes and left the rest as
+     * it was on the stack; the port sends zeros there */
+    fake_uart_reset();
+    packet(p, 0x02);
+    CHECK(module_relay_to_module(p));
+    memset(frame + 2, 0, 64);
+    memcpy(frame + 2, p, 28);
+    CHECK_BYTES(fake_uart_tx, fake_uart_tx_len, frame, sizeof(frame));
+
+    /* anything up to 0x40 goes; above, it is VIA's EEPROM reset */
+    packet(p, 0x40);
+    CHECK(module_relay_to_module(p));
+    packet(p, 0x41);
+    CHECK(!module_relay_to_module(p));
+    p[0] = 0x01; // another VIA command
+    CHECK(!module_relay_to_module(p));
+}
+
+static void test_relay_waits_for_queued_frames(void) {
+    connected_on(MODULE_BT1);
+    report_keyboard_t a = {.keys = {0x04}};
+    module_send_keyboard(&a);
+    module_send_keyboard(&a);
+    uint8_t p[64];
+    packet(p, 0x10);
+    module_relay_to_module(p);
+    CHECK_EQ(fake_uart_tx_len, 11 + 11 + 66); // both reports first, in order
+    CHECK_EQ(fake_uart_tx[22], 0x55);
+    CHECK_EQ(fake_uart_tx[23], 0x40);
+}
+
+static void test_relay_from_module(void) {
+    relay_count = 0;
+    MODULE_SAYS(0x55, 0x05, 0x0A, 0x01, 0x02, 0x03, 0x04);
+    CHECK_EQ(relay_count, 1);
+    CHECK_EQ(relay_len, 5);
+    CHECK_EQ(relay_got[0], 0x0A);
+    CHECK_EQ(relay_got[4], 0x04);
+
+    /* the packet for the tool, as the vendor made it */
+    uint8_t out[64];
+    module_relay_packet(relay_got, relay_len, out);
+    uint8_t exp[64] = {0x0A, 0x01, 0x02, 0x03, 0x04};
+    for (int i = 5; i < 64 - 5; i++) exp[i] = 0xFF; // last 5 left at 0
+    CHECK_BYTES(out, 64, exp, 64);
+}
+
 int main(void) {
     RUN(test_start_wakes_waits_and_sends_twice);
     RUN(test_start_24g_and_out_of_range);
@@ -289,5 +374,8 @@ int main(void) {
     RUN(test_queued_reports_dropped_on_disconnect);
     RUN(test_full_queue_waits);
     RUN(test_keepalive);
+    RUN(test_relay_to_module);
+    RUN(test_relay_waits_for_queued_frames);
+    RUN(test_relay_from_module);
     return check_summary("module");
 }

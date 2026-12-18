@@ -43,3 +43,15 @@ bool    module_host_suspended(void); // 2.4 GHz: the PC sleeps
 
 /* Called by module_task() when the connection state changes. */
 void module_connection_changed(bool connected);
+
+/* The relay for updating the module's firmware from the vendor's tool, as
+ * the vendor firmware does it (issue #8): the tool's raw HID packets that
+ * start with 0x0A go to the module in a 55 40 frame, and the module's
+ * answers (55 <len> 0A ...) come back as raw HID packets. */
+#define MODULE_RELAY_PACKET 64
+/* A packet from the tool: true when it was one for the module (and sent). */
+bool module_relay_to_module(const uint8_t *packet);
+/* Called by module_task() with an answer of the module (its payload). */
+void module_relay_from_module(const uint8_t *payload, uint8_t len);
+/* The raw HID packet the vendor firmware made of an answer. */
+void module_relay_packet(const uint8_t *payload, uint8_t len, uint8_t *packet);

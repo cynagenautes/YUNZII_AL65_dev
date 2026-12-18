@@ -28,6 +28,7 @@
 #include "al65.h"
 #include "module.h"
 #include "connection.h"
+#include "raw_hid.h"
 
 #define BT_MODE_PIN C15  // low: Bluetooth
 #define PRF_MODE_PIN C14 // low: 2.4 GHz
@@ -270,4 +271,21 @@ void bluetooth_send_system(uint16_t usage) {
  * mode, as in the vendor firmware. */
 void bluetooth_send_raw_hid(uint8_t *data, uint8_t length) {
     send_raw_hid(data, length);
+}
+
+/* ---- Firmware update of the module from the vendor's tool (issue #8) ----
+ *
+ * As the vendor firmware: the tool's raw HID packets that start with 0x0A
+ * (VIA's EEPROM reset command, which they shadow) go to the module, in any
+ * mode; the module's answers go back to the tool in USB mode only. */
+
+bool via_command_kb(uint8_t *data, uint8_t length) {
+    return length == MODULE_RELAY_PACKET && module_relay_to_module(data);
+}
+
+void module_relay_from_module(const uint8_t *payload, uint8_t len) {
+    if (mode != AL65_MODE_USB) return;
+    uint8_t packet[MODULE_RELAY_PACKET];
+    module_relay_packet(payload, len, packet);
+    raw_hid_send(packet, sizeof(packet));
 }

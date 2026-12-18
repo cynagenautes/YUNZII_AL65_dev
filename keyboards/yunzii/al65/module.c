@@ -23,6 +23,9 @@
  *   55 03 01 <mode> <host LEDs>
  *   55 03 02 04 <AA: the PC sleeps, BB: awake>   2.4 GHz only
  * <mode> is 1-3 for the Bluetooth hosts, 4 for 2.4 GHz.
+ * Firmware update of the module, relayed from the vendor's tool (#8):
+ *   55 40 <64-byte raw HID packet from the tool, 0A ...>
+ *   55 <len> 0A ...            the module's answer, back to the tool
  *
  * The vendor firmware waited in place after every frame (8 ms on Bluetooth,
  * 2 ms on 2.4 GHz, 350 ms after a wake-up) and so stopped the main loop
@@ -254,7 +257,13 @@ void module_send_battery(uint8_t percent) {
 
 /* ---- Receiving ---- */
 
+__attribute__((weak)) void module_relay_from_module(const uint8_t *payload, uint8_t len) {}
+
 static void received(const uint8_t *p, uint8_t len) {
+    if (p[0] == 0x0A) {
+        module_relay_from_module(p, len);
+        return;
+    }
     if (len != 3 || p[1] != mode) {
         return; // not a status of the current mode
     }
@@ -303,6 +312,62 @@ static void rx_task(void) {
                 }
                 break;
         }
+    }
+}
+
+/* ---- Module firmware update relay (issue #8) ---- */
+
+#define RELAY_COMMAND 0x0A
+#define RELAY_WAKE_MS 5  // after the wake-up bytes
+#define RELAY_GAP_MS 3   // after each frame
+#define RELAY_DFU_START 0x02
+#define RELAY_DFU_START_BYTES 28 // what the vendor copied of that one
+
+/* The vendor firmware sent these the way it sent everything, in place and
+ * with waits: so do this. The queue goes out first, in order. */
+static void tx_drain(void) {
+    while (tx_count) {
+        tx_task();
+        if (tx_count) wait_ms(1);
+    }
+    while (timer_elapsed32(tx_pause_from) < tx_pause_ms) {
+        wait_ms(1);
+    }
+}
+
+bool module_relay_to_module(const uint8_t *packet) {
+    if (packet[0] != RELAY_COMMAND) return false;
+    uint8_t cmd = packet[1];
+    /* 0x55 connect, 0x00 ..., 0x01 version, 0x02 DFU start, 0x03, 0x04,
+     * 0x10 data, 0x20 disable EP1, and anything else up to 0x40. Above
+     * that, the packet is VIA's own 0x0A (EEPROM reset). */
+    if (cmd > 0x40 && cmd != 0x55) return false;
+
+    uint8_t frame[2 + MODULE_RELAY_PACKET] = {FRAME_SYNC, 0x40};
+    /* The vendor left the rest of DFU start uninitialised (#8): zeros here */
+    memcpy(&frame[2], packet, cmd == RELAY_DFU_START ? RELAY_DFU_START_BYTES : MODULE_RELAY_PACKET);
+    tx_drain();
+    if (cmd == 0x55 || cmd == 0x00) {
+        for (uint8_t i = 0; i < WAKE_UP_BYTES; i++) {
+            uart_write(0x00);
+        }
+        wait_ms(RELAY_WAKE_MS);
+    }
+    uart_transmit(frame, sizeof(frame));
+    wait_ms(RELAY_GAP_MS);
+    tx_pause_from = timer_read32();
+    tx_pause_ms   = 0;
+    return true;
+}
+
+/* As the vendor firmware: the payload, then 0xFF up to 64 - len, and the
+ * last len bytes left at 0 (its loop stopped short; kept, the tool knows
+ * no other). */
+void module_relay_packet(const uint8_t *payload, uint8_t len, uint8_t *packet) {
+    memset(packet, 0, MODULE_RELAY_PACKET);
+    memcpy(packet, payload, len);
+    for (uint8_t i = len; i < MODULE_RELAY_PACKET - len; i++) {
+        packet[i] = 0xFF;
     }
 }
 
