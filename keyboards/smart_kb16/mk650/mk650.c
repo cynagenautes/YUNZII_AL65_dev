@@ -103,16 +103,14 @@ bool        white_rgb_flag = false;
 #define     RGB_MATRIX_WIRELESS_TIME    600000  // 10分钟一级休眠版本
 #define     PACKET_SEND_TIME            RGB_MATRIX_WIRELESS_TIME/8000+1
 /*USB跟随休眠*/
-bool     usb_wakeup_send_code_flag;
 uint8_t  release_count    = 0;  // usb休眠唤醒添加释放包，防止hold键
 uint8_t  usb_suspend_flag = 2;  // usb检测到suspend标志位;0：ACTIVE和在USB模式下;1:SUSPEND和在USB模式下;2:不在0,1的情况；
 uint32_t usb_suspend_time;      // usb检测到suspend计时
 uint32_t wakeup_count;
+bool     usb_wakeup_nudge_mouse = false; // a key woke us from USB suspend: see avoid_hold_key_when_usb_wakeup()
 /*无线模式超时休眠*/
 bool     wakeup_first_sleep_flag      = false;
 uint32_t wakeup_first_sleep_time;
-/*2.4G跟随休眠*/
-bool     sleep_24G_flag = false; /*2.4G进入休眠标志位*/
 /*休眠关灯标志位*/
 bool     enable_rgb_pin_flag  = false;
 uint8_t  rgb_matrix_off_state = 0;
@@ -273,10 +271,6 @@ void mode_indicator_light_init(void) {
             rgb_matrix_set_color(48, 0, 144, 0);
         }else {
             rgb_matrix_off_state &= ~(0x01 << 2);
-        }
-        if (sleep_24G_flag == true) {
-            tap_code16(KC_F24);
-            sleep_24G_flag = false;
         }
     }else {
         rgb_matrix_off_state &= ~(0x03 << 1);
@@ -558,6 +552,10 @@ void usb_suspend_power_down(void) {
     SCB->SCR |= SCB_SCR_SLEEPDEEP_Msk;
     __WFI();
     SCB->SCR &= ~SCB_SCR_SLEEPDEEP_Msk;
+    /* Set only by the row EXTI lines (INTERRUPT_TRIGGER_0-4 in config.h):
+     * a key woke us, not the host resuming the bus. key_debounce() clears it,
+     * and returns only once a key is really down. */
+    bool woke_by_key = interrupt_source_flag;
     key_debounce();
     SCB->SCR   &= ~SCB_SCR_SLEEPDEEP_Msk;
     EXTI->IMR  &= ~(1 << 18);
@@ -576,6 +574,7 @@ void usb_suspend_power_down(void) {
     release_count    = 2;
     usb_suspend_flag = 2;
     wakeup_count     = 0;
+    usb_wakeup_nudge_mouse = woke_by_key;
     /*一旦进入休眠，之前的恢复出厂将会失效*/
     variable_init();
     loop10hz_token   = defer_exec(LOOP_10HZ_PERIOD, loop_10Hz, NULL);
@@ -611,14 +610,12 @@ void sleep_mode(void) {
         if (get_plug_mode() == true && kb_mode == KB_MODE_USB) {
             if (usb_suspend_flag == 1) {
                 usb_suspend_power_down();
-                usb_wakeup_send_code_flag = true;
             }
         }
     }
     /*2.4G跟随休眠*/
     if (suspend == true) {
         Second_Level_Sleep();
-        sleep_24G_flag = true;
         suspend        = false;
     }
     /*无线连接上了无操作超时*/
@@ -707,12 +704,27 @@ void key_nkro_toggle(void) {
     }
 }
 
-/*防止usb唤醒hold键*/
+/*
+ * After a USB wakeup, send empty reports so no key stays held, and, if a key
+ * woke us, move the mouse one step and back.
+ *
+ * usb_suspend_power_down() restarts the USB driver after the remote wakeup,
+ * so the key that woke us never reaches the host. With no input at all, the
+ * host wakes but may keep its screen off: on Android a second key press was
+ * needed. The vendor code tapped KC_F24 here for that, even when the host
+ * woke by itself, and F24 can be bound on the host. A mouse move there and
+ * back is input to the host, types nothing and binds to nothing (as Keychron
+ * does on USB).
+ *
+ * 2.4G needs neither: the dongle wakes the host when the link comes back.
+ */
 void avoid_hold_key_when_usb_wakeup(void) {
     if(USB_DRIVER.state == USB_ACTIVE){
-        if(usb_wakeup_send_code_flag == true){
-            tap_code16(KC_F24);
-            usb_wakeup_send_code_flag = false;
+        if (usb_wakeup_nudge_mouse) {
+            static report_mouse_t nudge[2] = {{.x = 1}, {.x = -1}};
+            usb_wakeup_nudge_mouse = false;
+            host_mouse_send(&nudge[0]);
+            host_mouse_send(&nudge[1]);
         }
         if(release_count){
             if(wakeup_count == 0){
