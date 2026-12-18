@@ -7,9 +7,6 @@
 #define AL65_USB_PULLUP_PIN A8 // high: D+ pull-up on, the PC sees the keyboard
 #define AL65_LED_POWER_PIN A7  // high: power to the 153 LEDs
 
-/* Written to EECONFIG_KEYBOARD when the settings are initialised: "AL65". */
-#define AL65_EECONFIG_MARK 0x414C3635UL
-
 void keyboard_pre_init_kb(void) {
     /* The board file sets DR10 to RTC_BOOTLOADER_FLAG on every boot, so that
      * any reset enters the bootloader. The vendor firmware never did, and
@@ -21,9 +18,11 @@ void keyboard_pre_init_kb(void) {
     gpio_write_pin_low(AL65_LED_POWER_PIN);
     gpio_set_pin_output(AL65_LED_POWER_PIN);
 
-    /* Settings saved by the vendor firmware (or any other) are laid out
-     * differently: start from the defaults instead of reading them. */
-    if (eeconfig_is_enabled() && eeconfig_read_kb() != AL65_EECONFIG_MARK) {
+    /* Settings saved by the vendor firmware (or any other, or an older
+     * layout of this one) are laid out differently: start from the defaults
+     * instead of reading them. The keyboard's data block carries the layout
+     * (EECONFIG_KB_DATA_VERSION, config.h). */
+    if (eeconfig_is_enabled() && !eeconfig_is_kb_datablock_valid()) {
         eeconfig_disable();
     }
 
@@ -209,7 +208,8 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
 #endif
             return false; // stage 4
         case AL_24G ... AL_BT3:
-            return false; // stage 3
+            al65_wireless_key(keycode, record->event.pressed);
+            return false;
     }
     return true;
 }
@@ -232,11 +232,6 @@ void keyboard_post_init_kb(void) {
     }
 
     keyboard_post_init_user();
-}
-
-void eeconfig_init_kb(void) {
-    eeconfig_update_kb(AL65_EECONFIG_MARK);
-    eeconfig_init_user();
 }
 
 /* Entering the bootloader and resetting, as the vendor firmware does

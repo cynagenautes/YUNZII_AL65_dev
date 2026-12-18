@@ -13,7 +13,7 @@ on this QMK; build it from `master` before the port lands.
 | Layer | Command | Checks | Time |
 |---|---|---|---|
 | Build + VIA | `make yunzii/al65:default SKIP_GIT=yes` then `uv run --no-project python util/al65/check_via_json.py` | builds with no warnings; the VIA JSON (`keyboards/yunzii/al65/al65_via.json`) matches the build | 15 s |
-| Vendor code host tests | `make -C util/al65/host_tests` | `keyboards/smart_kb16/smart_ble.c` (UART protocol to the wireless module) and `mk650/battery.c`, compiled unchanged against stubs | 5 s |
+| Host tests | `make -C util/al65/host_tests` | the vendor's `keyboards/smart_kb16/smart_ble.c` (UART protocol to the wireless module) and `mk650/battery.c`, compiled unchanged against stubs, and the port's `keyboards/yunzii/al65/module.c` against the same bytes | 5 s |
 | QMK unit tests | `make test:all SKIP_GIT=yes -j$(nproc)` | QMK's googletest suites (tap-hold, combos, ...) on this tree's `quantum/` | 2.5 min |
 | Renode | `RENODE=/path/to/renode util/al65/renode/run.sh [elf]` | the real ELF booted on an emulated STM32F103: the keyboard reports, and what reaches the wireless module on USART1 | 3 min |
 
@@ -42,6 +42,13 @@ they do not fail the run, and fail it once fixed so the test gets updated:
 - the module-update relay pads the 64-byte raw HID packet with 0xFF only up to
   `64 - len`, the last `len` bytes stay 0x00
 - `batt_level()`: a reading of exactly `BATT_OFF` keeps the previous percentage
+
+The port's `module.c` (test_module.c) is held to the bytes the vendor
+firmware sends; on top, it is tested for what the port changes: frames go
+out from a queue at the module's pace (8 ms Bluetooth, 2 ms 2.4 GHz) without
+stopping the caller (#6), queued reports are dropped when the link changes
+and the keys from 0x78 up are sent again after a reconnect (#20), mouse
+movement from rest is sent (the vendor's bug above).
 
 ## QMK unit tests
 

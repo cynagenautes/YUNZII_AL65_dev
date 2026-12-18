@@ -139,20 +139,31 @@ const rgblight_driver_t rgblight_driver = {
 typedef struct {
     bool    caps_lock, win_lock, white, suspended;
     uint8_t reset_flash;
+    bool    host_led; // the wireless host's LED (wireless.c)
+    uint8_t host_led_index;
+    pixel_t host_led_color;
 } overlay_t;
 
 static overlay_t current_overlay(void) {
-    return (overlay_t){
-        .caps_lock   = host_keyboard_led_state().caps_lock,
-        .win_lock    = keymap_config.no_gui,
-        .white       = al65_led_white,
-        .reset_flash = al65_led_reset_flash,
-        .suspended   = suspended,
+    /* Caps Lock and Win Lock only show while the host can be reached */
+    bool      host = al65_host_reachable();
+    overlay_t o    = {
+           .caps_lock   = host && host_keyboard_led_state().caps_lock,
+           .win_lock    = host && keymap_config.no_gui,
+           .white       = al65_led_white,
+           .reset_flash = al65_led_reset_flash,
+           .suspended   = suspended,
     };
+    pixel_t *c = &o.host_led_color;
+    o.host_led = al65_wireless_indicator(&o.host_led_index, &c->r, &c->g, &c->b);
+    return o;
 }
 
 static pixel_t key_pixel(const overlay_t *o, uint8_t i) {
     pixel_t p = keys[i];
+    if (o->host_led && i == o->host_led_index) {
+        p = o->host_led_color;
+    }
     if (o->caps_lock && i == CAPS_LOCK_LED) {
         p = (pixel_t){INDICATOR_VAL, INDICATOR_VAL, INDICATOR_VAL};
     }

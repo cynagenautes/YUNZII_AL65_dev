@@ -32,3 +32,8 @@
 /* For the reactive and the heatmap / digital rain effects */
 #define RGB_MATRIX_KEYPRESSES
 #define RGB_MATRIX_FRAMEBUFFER_EFFECTS
+
+/* The keyboard's own saved settings (wireless.c). The version is "AL65"
+ * and a layout number: settings of another version are reset at boot. */
+#define EECONFIG_KB_DATA_SIZE 4
+#define EECONFIG_KB_DATA_VERSION 0x414C3601UL

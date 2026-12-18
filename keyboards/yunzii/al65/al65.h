@@ -56,3 +56,17 @@ extern bool    al65_led_white;       // AL_WHTE held: all LEDs white
 extern uint8_t al65_led_reset_flash; // enum al65_reset_flash
 void           al65_lighting_task(void);
 bool           al65_lighting_toggle(void);
+
+/* wireless.c */
+enum al65_mode {
+    AL65_MODE_USB,
+    AL65_MODE_BT,
+    AL65_MODE_24G,
+    AL65_MODE_NONE = 0xFF, // before the switch was read
+};
+uint8_t al65_mode(void);          // the mode switch
+bool    al65_host_reachable(void); // USB, or the wireless link is up
+/* AL_BT1-3 / AL_24G: true when it acted on the key (its mode is on) */
+bool al65_wireless_key(uint16_t keycode, bool pressed);
+/* The LED of the wireless host, while connecting / pairing / just connected */
+bool al65_wireless_indicator(uint8_t *led, uint8_t *r, uint8_t *g, uint8_t *b);

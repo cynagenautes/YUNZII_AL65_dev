@@ -10,3 +10,10 @@ DEBUG_ENABLE = yes
 SRC += lighting.c
 WS2812_DRIVER_REQUIRED = yes
 RGB_MATRIX_CUSTOM_KB = yes
+
+# Bluetooth and 2.4 GHz through the wireless module on USART1 (module.c),
+# as QMK's Bluetooth host (wireless.c)
+BLUETOOTH_ENABLE = yes
+BLUETOOTH_DRIVER = custom
+UART_DRIVER_REQUIRED = yes
+SRC += module.c wireless.c

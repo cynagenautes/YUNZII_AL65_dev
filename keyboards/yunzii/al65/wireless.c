@@ -1,0 +1,273 @@
+// Copyright 2026 cynagenautes
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/*
+ * USB, Bluetooth or 2.4 GHz, as the mode switch says, and the wireless
+ * module behind the last two (module.c). Behaviour from the vendor firmware
+ * (keyboards/smart_kb16/mk650/mk650.c):
+ *
+ *   - mode switch: PC15 low = Bluetooth, PC14 low = 2.4 GHz, both high = USB.
+ *     Bluetooth and 2.4 GHz both reach QMK as its Bluetooth host; the module
+ *     knows which (mode 1-3 or 4).
+ *   - entering Bluetooth starts the module on the last Bluetooth host
+ *     (saved), 2.4 GHz on mode 4, USB stops it
+ *   - Fn+Q/W/E on Bluetooth: another host starts it on that one; held 3 s,
+ *     pair a new device there. Fn+R on 2.4 GHz held 3 s: pair the dongle.
+ *   - the key of the host (Q blue, W yellow, E red, R green for 2.4 GHz)
+ *     blinks while connecting (slowly) or pairing (fast), and stays lit
+ *     for 3 s once connected
+ *   - while connected, five wake-up bytes every 8 s keep the module awake,
+ *     for as long as the keyboard would stay awake (10 minutes since the
+ *     last key)
+ *
+ * Not here yet (stage 4 of the port, issue #13): the battery level sent on
+ * Bluetooth, the sleep modes and their time-outs (the vendor firmware gave
+ * up connecting after 20 s, pairing after 60 s).
+ */
+
+#include "al65.h"
+#include "module.h"
+#include "connection.h"
+
+#define BT_MODE_PIN C15  // low: Bluetooth
+#define PRF_MODE_PIN C14 // low: 2.4 GHz
+#define SWITCH_SETTLE_MS 20
+
+#define LONG_PRESS_MS 3000
+#define CONNECTED_LED_MS 3000
+#define KEEPALIVE_MS 8000
+#define AWAKE_MS 600000 // vendor RGB_MATRIX_WIRELESS_TIME, until stage 4 sleeps
+#define KEEPALIVES (AWAKE_MS / KEEPALIVE_MS + 1)
+
+enum link_state { LINK_OFF, LINK_CONNECTING, LINK_PAIRING, LINK_CONNECTED };
+
+static uint8_t         mode = AL65_MODE_NONE;
+static enum link_state link;
+static uint32_t        link_since;
+
+/* ---- Saved: the Bluetooth host last used ---- */
+
+typedef struct {
+    uint8_t bt_host; // 1-3
+} al65_saved_t;
+_Static_assert(sizeof(al65_saved_t) <= EECONFIG_KB_DATA_SIZE, "fits the kb datablock");
+
+static uint8_t saved_bt_host(void) {
+    al65_saved_t s;
+    eeconfig_read_kb_datablock(&s, 0, sizeof(s));
+    return s.bt_host >= MODULE_BT1 && s.bt_host <= MODULE_BT3 ? s.bt_host : MODULE_BT1;
+}
+
+static void save_bt_host(uint8_t host) {
+    al65_saved_t s = {.bt_host = host};
+    eeconfig_update_kb_datablock(&s, 0, sizeof(s));
+}
+
+/* ---- Mode switch ---- */
+
+static uint8_t read_switch(void) {
+    if (!gpio_read_pin(BT_MODE_PIN)) return AL65_MODE_BT;
+    if (!gpio_read_pin(PRF_MODE_PIN)) return AL65_MODE_24G;
+    return AL65_MODE_USB;
+}
+
+static void set_link(enum link_state l) {
+    link       = l;
+    link_since = timer_read32();
+}
+
+static void enter_mode(uint8_t m) {
+    mode = m;
+    switch (m) {
+        case AL65_MODE_USB:
+            module_stop();
+            set_link(LINK_OFF);
+            connection_set_host_noeeprom(CONNECTION_HOST_USB);
+            break;
+        case AL65_MODE_BT:
+            module_start(saved_bt_host());
+            set_link(LINK_CONNECTING);
+            connection_set_host_noeeprom(CONNECTION_HOST_BLUETOOTH);
+            break;
+        case AL65_MODE_24G:
+            module_start(MODULE_24G);
+            set_link(LINK_CONNECTING);
+            connection_set_host_noeeprom(CONNECTION_HOST_BLUETOOTH);
+            break;
+    }
+}
+
+static void switch_task(void) {
+    static uint8_t  pending = AL65_MODE_NONE;
+    static uint32_t pending_since;
+    uint8_t         now = read_switch();
+    if (now != pending) {
+        pending       = now;
+        pending_since = timer_read32();
+    } else if (now != mode && timer_elapsed32(pending_since) >= SWITCH_SETTLE_MS) {
+        enter_mode(now);
+    }
+}
+
+uint8_t al65_mode(void) {
+    return mode;
+}
+
+/* ---- Link ---- */
+
+static uint32_t keepalive_timer;
+static uint8_t  keepalives;
+
+void module_connection_changed(bool connected) {
+    if (connected) {
+        set_link(LINK_CONNECTED);
+        keepalive_timer = timer_read32();
+        keepalives      = 0;
+    } else if (link == LINK_CONNECTED) {
+        set_link(LINK_CONNECTING); // the module tries to get it back
+    }
+}
+
+static void keepalive_task(void) {
+    static uint32_t last_activity;
+    if (link != LINK_CONNECTED) return;
+    if (last_input_activity_time() != last_activity) {
+        last_activity   = last_input_activity_time();
+        keepalives      = 0;
+        keepalive_timer = timer_read32();
+    }
+    if (keepalives < KEEPALIVES && timer_elapsed32(keepalive_timer) >= KEEPALIVE_MS) {
+        keepalive_timer = timer_read32();
+        keepalives++;
+        module_keepalive();
+    }
+}
+
+bool al65_host_reachable(void) {
+    return mode == AL65_MODE_USB || link == LINK_CONNECTED;
+}
+
+/* ---- Host keys: Fn+Q/W/E (AL_BT1-3) and Fn+R (AL_24G) ---- */
+
+static uint16_t held_key;
+static uint32_t held_since;
+
+bool al65_wireless_key(uint16_t keycode, bool pressed) {
+    bool ours = (mode == AL65_MODE_BT && keycode >= AL_BT1 && keycode <= AL_BT3) || (mode == AL65_MODE_24G && keycode == AL_24G);
+    if (!ours) {
+        return false;
+    }
+    if (!pressed) {
+        if (keycode == held_key) held_key = 0;
+        return true;
+    }
+    if (keycode != AL_24G) {
+        uint8_t host = MODULE_BT1 + (keycode - AL_BT1);
+        if (host != saved_bt_host()) {
+            save_bt_host(host);
+            module_start(host);
+            set_link(LINK_CONNECTING);
+        }
+    }
+    held_key   = keycode;
+    held_since = timer_read32();
+    return true;
+}
+
+static void long_press_task(void) {
+    if (held_key && timer_elapsed32(held_since) >= LONG_PRESS_MS) {
+        module_pair(held_key == AL_24G ? MODULE_24G : MODULE_BT1 + (held_key - AL_BT1));
+        set_link(LINK_PAIRING);
+        held_key = 0;
+    }
+}
+
+/* ---- The host key's LED ---- */
+
+bool al65_wireless_indicator(uint8_t *led, uint8_t *r, uint8_t *g, uint8_t *b) {
+    static const struct {
+        uint8_t led, r, g, b;
+    } host_led[] = {
+        [MODULE_BT1] = {51, 0, 0, 144},   // Q, blue
+        [MODULE_BT2] = {50, 144, 144, 0}, // W, yellow
+        [MODULE_BT3] = {49, 144, 0, 0},   // E, red
+        [MODULE_24G] = {48, 0, 144, 0},   // R, green
+    };
+    if (mode != AL65_MODE_BT && mode != AL65_MODE_24G) return false;
+
+    uint32_t t  = timer_elapsed32(link_since);
+    bool     on = false;
+    switch (link) {
+        case LINK_CONNECTING: // 1 s period, lit for the last 400 ms
+            on = t % 1000 >= 600;
+            break;
+        case LINK_PAIRING: // 400 ms period, lit for the last 100 ms
+            on = t % 400 >= 300;
+            break;
+        case LINK_CONNECTED:
+            if (t >= CONNECTED_LED_MS) return false;
+            on = true;
+            break;
+        default:
+            return false;
+    }
+    uint8_t host = mode == AL65_MODE_24G ? MODULE_24G : saved_bt_host();
+    *led         = host_led[host].led;
+    *r           = on ? host_led[host].r : 0;
+    *g           = on ? host_led[host].g : 0;
+    *b           = on ? host_led[host].b : 0;
+    return true;
+}
+
+/* ---- QMK's Bluetooth driver (BLUETOOTH_DRIVER = custom) ---- */
+
+void send_raw_hid(uint8_t *data, uint8_t length); // usb_main.c
+
+void bluetooth_init(void) {
+    module_init();
+}
+
+void bluetooth_task(void) {
+    switch_task();
+    module_task();
+    long_press_task();
+    keepalive_task();
+}
+
+bool bluetooth_is_connected(void) {
+    return module_is_connected();
+}
+
+bool bluetooth_can_send_nkro(void) {
+    return true;
+}
+
+uint8_t bluetooth_keyboard_leds(void) {
+    return module_host_leds();
+}
+
+void bluetooth_send_keyboard(report_keyboard_t *report) {
+    module_send_keyboard(report);
+}
+
+void bluetooth_send_nkro(report_nkro_t *report) {
+    module_send_nkro(report);
+}
+
+void bluetooth_send_mouse(report_mouse_t *report) {
+    module_send_mouse(report);
+}
+
+void bluetooth_send_consumer(uint16_t usage) {
+    module_send_extra(REPORT_ID_CONSUMER, usage);
+}
+
+void bluetooth_send_system(uint16_t usage) {
+    module_send_extra(REPORT_ID_SYSTEM, usage);
+}
+
+/* VIA keeps working over the USB cable while the switch is on a wireless
+ * mode, as in the vendor firmware. */
+void bluetooth_send_raw_hid(uint8_t *data, uint8_t length) {
+    send_raw_hid(data, length);
+}
