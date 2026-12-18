@@ -22,6 +22,7 @@
  * \brief These functions allow you to create macros by typing out sequences of keystrokes.
  * \{
  */
+#pragma once
 
 #include <stdint.h>
 
@@ -160,5 +161,13 @@ void send_string_with_delay_P(const char *string, uint8_t interval);
  * On ARM devices, this define evaluates to send_string_with_delay(string, interval).
  */
 #define SEND_STRING_DELAY(string, interval) send_string_with_delay_P(PSTR(string), interval)
+
+/**
+ * \brief Actual implementation function that iterates and sends the string returned by the getter function.
+ *
+ * The getter assumes that the next byte is available to be read, and returns it. `arg` is passed in and can be whatever
+ * makes most sense for the getter -- each invocation of `getter` must advance its position in the source.
+ */
+void send_string_with_delay_impl(char (*getter)(void *), void *arg, uint8_t interval);
 
 /** \} */
