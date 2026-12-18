@@ -3,12 +3,19 @@
 Four layers, cheapest first. CI (`.github/workflows/al65_firmware.yml`) runs
 all of them on every push that touches the firmware.
 
+The firmware is being ported to current QMK (`keyboards/yunzii/al65`, issue
+#13), in stages. The vendor firmware (`keyboards/smart_kb16`) stays in the
+tree as the reference: its host tests still run, and the Renode scenarios
+spell out what it does, so the port is checked against the same
+expectations as it gets there. The vendor firmware itself no longer builds
+on this QMK; build it from `master` before the port lands.
+
 | Layer | Command | Checks | Time |
 |---|---|---|---|
-| Build + VIA | `make smart_kb16/mk650:default SKIP_GIT=yes` then `uv run --no-project python util/al65/check_via_json.py` | builds with no warnings; the VIA JSON matches the build | 15 s |
+| Build + VIA | `make yunzii/al65:default SKIP_GIT=yes` then, once the port has VIA (stage 1), `uv run --no-project python util/al65/check_via_json.py` | builds with no warnings; the VIA JSON matches the build | 15 s |
 | Vendor code host tests | `make -C util/al65/host_tests` | `keyboards/smart_kb16/smart_ble.c` (UART protocol to the wireless module) and `mk650/battery.c`, compiled unchanged against stubs | 5 s |
 | QMK unit tests | `make test:all SKIP_GIT=yes -j$(nproc)` | QMK's googletest suites (tap-hold, combos, ...) on this tree's `quantum/` | 2.5 min |
-| Renode | `RENODE=/path/to/renode util/al65/renode/run.sh [elf]` | the real ELF booted on an emulated STM32F103: what reaches the wireless module on USART1 | 3 min |
+| Renode | `RENODE=/path/to/renode util/al65/renode/run.sh [elf]` | the real ELF booted on an emulated STM32F103: the keyboard reports, and what reaches the wireless module on USART1 | 3 min |
 
 ## Vendor code host tests
 
@@ -38,10 +45,8 @@ they do not fail the run, and fail it once fixed so the test gets updated:
 
 ## QMK unit tests
 
-The vendor changes in `quantum/eeconfig.c` and `quantum/keyboard.c` are
-wrapped in `#ifdef KEYBOARD_smart_kb16` (defined by the keyboard build only),
-so the test builds compile upstream QMK there. The firmware is byte for byte
-the same.
+Everything outside `keyboards/`, `util/al65/` and `.github/` is QMK master,
+unchanged: the vendor's changes to the core were dropped with the merge.
 
 ## Renode
 
@@ -52,6 +57,8 @@ USB. `run.sh` adds what the firmware needs to reach its main loop:
 - `models/dwt.py`: a cycle counter for ChibiOS polled delays (`wait_us`)
 - `models/adc.py`: ADC1 with fixed readings (battery about 3.9 V, 76 %)
 - tags: LSI ready, RTC synchronised, 128 KB flash size signature
+- the settings storage starts blank (0xFF) at `0x0807E000`, where both
+  firmwares put it (#19)
 - 0xDEADBEEF at 0x080000F0: `encode_boot()` (`smart.c`) hangs unless the
   vendor bootloader's marker is there (so does real hardware with another
   bootloader)
@@ -62,9 +69,13 @@ USB. `run.sh` adds what the firmware needs to reach its main loop:
   also to EXTI line 2 (the GPIO model does not pass inputs on to EXTI), so a
   key edge ends STOP mode
 
-Scenarios (expected USART1 bytes are spelled out in `run.sh`):
+Scenarios (expected USART1 bytes are spelled out in `run.sh`, as the vendor
+firmware sends them):
 
-- `bt`: BT switch position: 60 wake-up bytes and the "YUNZII AL65 BT1" start
+- `boot`: USB switch position: no fault while booting, and pressing and
+  releasing A hands the host driver a keyboard report with A, then an empty
+  one (hooks on `host_keyboard_send` / `host_nkro_send` log their argument;
+  USB itself is not there). Does not look at the wireless module- `bt`: BT switch position: 60 wake-up bytes and the "YUNZII AL65 BT1" start
   command twice; after the module reports "connected", the battery frame
   (`55 02 09 4C`), then an NKRO frame with A pressed and one with nothing
 - `24g`: 2.4G switch position: start command for mode 4
@@ -80,6 +91,10 @@ Scenarios (expected USART1 bytes are spelled out in `run.sh`):
   module left on. Pressing A wakes it and A is sent. Idle again, the RTC alarm
   interrupt wakes it instead (raised by hand, the RTC is not modelled): the
   firmware goes on to the second-level sleep and stops the module
+
+`SCENARIOS="boot usb"` runs only those. CI runs the ones the port passes so
+far (`RENODE_SCENARIOS` in the workflow); the list grows with the port's
+stages until it is all of them.
 
 A line `phase` in a scenario starts a new capture, so the expected output can
 say when something is sent, not only what (`a | | b`: nothing in the second
@@ -97,7 +112,8 @@ in a scenario and take the result for a wake-up by key.
 
 A wireless keyboard left alone sleeps after 10 minutes (first level, the
 module stays on) and 26 minutes later the RTC alarm moves it on to the second
-level (module off). A test build can shorten both, here to 30 seconds each:
+level (module off). A test build of the vendor firmware (on `master`) can shorten both, here to
+30 seconds each:
 
     make smart_kb16/mk650:default SKIP_GIT=yes \
         EXTRAFLAGS="-DRGB_MATRIX_WIRELESS_TIME=30000 -DRTC_ALARM_SECONDS=30"
