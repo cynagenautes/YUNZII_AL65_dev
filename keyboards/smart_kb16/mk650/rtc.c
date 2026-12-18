@@ -2,7 +2,48 @@
 #include "quantum.h"
 
 #define RTC_LOW_BITS_MASK ((uint32_t)0x0000FFFFU)
+
+/* Time (s, the RTC counts at 1 Hz) from the first-level sleep to the alarm
+ * that moves on to the second-level sleep: 26 minutes. A test build can
+ * shorten it, see util/al65/TESTING.md. */
+#ifndef RTC_ALARM_SECONDS
+#define RTC_ALARM_SECONDS 0x618
+#endif
 static uint16_t count_flag;
+
+volatile bool rtc_interrupt_source_flag = false;
+
+/* RTC alarm through EXTI line 17 (IRQ 41, enabled by config_time_alarm()).
+ * ChibiOS has no handler for this vector on STM32F1 (its RTC driver uses the
+ * global RTC interrupt, Vector4C), so it is handled here: acknowledge the
+ * alarm, restart the counter, and tell sleep_mode() the alarm woke us. */
+OSAL_IRQ_HANDLER(VectorE4) {
+    OSAL_IRQ_PROLOGUE();
+
+    if (RTC->CRL & RTC_CRL_ALRF) {
+        RTC->CRL &= ~RTC_CRL_ALRF;
+        EXTI->PR = 1 << 17;
+        RTC->CRL |= RTC_CRL_CNF;
+        while (!(RTC->CRL & RTC_CRL_RTOFF))
+            ;
+
+        RCC->APB1ENR |= RCC_APB1ENR_BKPEN;
+        RCC->APB1ENR |= RCC_APB1ENR_PWREN;
+        PWR->CR |= PWR_CR_DBP;
+
+        RTC->CRL |= RTC_CRL_CNF; // Configuration Flag
+        RTC->CNTL = 0x00;
+        RTC->CRL &= ~RTC_CRL_CNF;
+        while (!(RTC->CRL & RTC_CRL_RTOFF))
+            ; // RTC operation OFF
+
+        RTC->CRL &= ~RTC_CRL_CNF;
+    }
+
+    rtc_interrupt_source_flag = true;
+
+    OSAL_IRQ_EPILOGUE();
+}
 
 void exti_init_start(void) {
     EXTI->IMR |= 1 << 17;
@@ -176,7 +217,7 @@ uint8_t Rtc_Config_Api(void) {
     rcu_backup_clock_Enable(); //备份区域的时钟使能
     rcu_power_clock_Enable();  //电源管理时钟使能
     backup_write_Enable();     //备份区允许访问
-    config_time(0x618);        //设置闹钟时间
+    config_time(RTC_ALARM_SECONDS); //设置闹钟时间
     while (!(RTC->CRL & RTC_CRL_RTOFF))
         ; // RTC operation OFF
     RTC->CRL &= ~RTC_CRL_CNF;

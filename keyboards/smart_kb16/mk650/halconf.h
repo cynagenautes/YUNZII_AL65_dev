@@ -20,6 +20,8 @@
 
 // This enables interrupt-driven mode
 #define PAL_USE_WAIT TRUE
+// The matrix inputs tell mk650.c that a key ended STOP mode (key_wakeup_cb)
+#define PAL_USE_CALLBACKS TRUE
 #define USB_USE_WAIT TRUE
 #define HAL_USE_PWM    TRUE
 #define HAL_USE_SERIAL TRUE

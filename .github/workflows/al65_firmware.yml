@@ -71,7 +71,7 @@ jobs:
           persist-credentials: false
 
       # Only the submodules this build uses (googletest, lvgl, pico-sdk and
-      # vusb are for other targets). lib/chibios is the AL65 fork.
+      # vusb are for other targets).
       - name: Submodules
         run: git submodule update --init --depth 1 lib/chibios lib/chibios-contrib lib/printf lib/lufa
 
@@ -181,8 +181,9 @@ jobs:
         run: make test:all SKIP_GIT=yes -j"$(nproc)"
 
   # The built ELF booted in Renode's STM32F103 platform: wake-up and start
-  # commands to the wireless module per switch position, the battery report
-  # and a key press over Bluetooth (see util/al65/renode/run.sh).
+  # commands to the wireless module per switch position, the battery report,
+  # a key press over Bluetooth, and the sleep modes with their wake-up by key
+  # and by RTC alarm (see util/al65/renode/run.sh).
   simulate:
     needs: build
     runs-on: ubuntu-24.04
