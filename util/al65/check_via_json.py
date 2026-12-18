@@ -2,7 +2,7 @@
 
 VIA definitions are written by hand, so nothing keeps them in step with the
 firmware. This compares keyboards/smart_kb16/mk650/al65_via.json with what a
-build of smart_kb16/mk650:via actually contains, and fails on any mismatch:
+build of smart_kb16/mk650:default actually contains, and fails on any mismatch:
 
   - the file is ASCII: VIA's Design tab reads it byte by byte, so other
     characters must be \\uXXXX escapes or they show as mojibake
@@ -17,7 +17,7 @@ build of smart_kb16/mk650:via actually contains, and fails on any mismatch:
 The enums come from the ELF's DWARF (readelf --debug-dump=info), so effects
 switched on or off in info.json or config.h are seen exactly as built.
 
-Usage (after `make smart_kb16/mk650:via`), from the repository root:
+Usage (after `make smart_kb16/mk650:default`), from the repository root:
 
     uv run --no-project python util/al65/check_via_json.py
 
@@ -33,7 +33,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGET = "smart_kb16_mk650_via"
+TARGET = "smart_kb16_mk650_default"
 
 # custom_keycodes enumerator (mk650.h) -> shortName in the VIA JSON. A new
 # keycode goes at the end of the enum, of the JSON and of this table: VIA and
