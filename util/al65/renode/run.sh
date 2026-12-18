@@ -7,6 +7,8 @@
 #         level, and pressing / releasing A (matrix [2,1]) sends NKRO frames
 #   24g   2.4G switch position: start command for mode 4
 #   usb   USB switch position: module stop command
+#   24g-sleep  2.4G: the PC sleeps, the keyboard stops the module and enters
+#         STOP mode, a key press wakes it and the link comes back
 #
 # Usage: util/al65/renode/run.sh [firmware.elf]
 #   default ELF: the newest .build/smart_kb16_mk650_*.elf
@@ -112,18 +114,24 @@ zeros() { local s=""; for ((i = 0; i < $1; i++)); do s+="00 "; done; echo -n "$s
 start_cmd() { echo -n "55 14 00 0$1 59 55 4e 5a 49 49 20 41 4c 36 35 20 42 54 3$1 00 00 00 "; }
 
 fail=0
-run() { # $1 name, $2 script body, $3 expected hex
+# $1 name, $2 script body, $3 expected hex, $4 C15 level, $5 C14 level,
+# $6 (optional) the output of a known, not yet fixed bug, $7 its description:
+# reported without failing, so the scenario turns "ok" once the fix lands
+run() {
     local name=$1
     { base_script "$WORK/$name.bin" "$4" "$5"; echo "$2"; echo quit; } > "$WORK/$name.resc"
     rm -f "$WORK/$name.bin"
     (cd "$(dirname "$(command -v "$RENODE" || echo "$RENODE")")" &&
         timeout 900 "$RENODE" --disable-gui --console --plain -e "include @$WORK/$name.resc" < /dev/null > "$WORK/$name.log" 2>&1) || true
-    local got exp
+    local got exp known
     got=$(hex "$WORK/$name.bin" 2>/dev/null || true)
     exp=$(echo "$3" | tr -s ' ' | sed 's/^ //; s/ $//')
+    known=$(echo "${6:-}" | tr -s ' ' | sed 's/^ //; s/ $//')
     if grep -q "FAULT\|There was an error\|Out of memory" "$WORK/$name.log"; then
         echo "FAIL $name: $(grep -m1 -o 'FAULT.*\|There was an error.*\|Out of memory' "$WORK/$name.log")"
         fail=1
+    elif [ -n "$known" ] && [ "$got" = "$known" ]; then
+        echo "known $name: $7"
     elif [ "$got" != "$exp" ]; then
         echo "FAIL $name: UART1 output differs"
         echo "  got:      $got"
@@ -154,5 +162,28 @@ emulation RunFor "0.3"' \
 run 24g 'emulation RunFor "1.5"' "$(zeros 60) $(start_cmd 4) $(start_cmd 4)" true false
 
 run usb 'emulation RunFor "1.5"' "$(zeros 60) 55 02 00 00" true true
+
+# 2.4G, the dongle reports the PC asleep (55 03 02 04 AA): the firmware stops
+# the module (Second_Level_Sleep: wake-up bytes + 55 02 00 00) and enters STOP
+# mode. Pressing A wakes it through EXTI (released before the link is back, so
+# it is not sent); it restarts the module, and the dongle reports connected.
+# Nothing is sent after that. The vendor code tapped KC_F24 there (NKRO bit
+# 0x73 set, then cleared): issue #4, branch claude/remove-wake-f24-tap.
+module_says() { local b; for b in "$@"; do echo "sysbus.usart1 WriteChar 0x$b"; done; }
+run 24g-sleep "
+emulation RunFor \"1.5\"
+$(module_says 55 03 00 04 00)
+emulation RunFor \"0.5\"
+$(module_says 55 03 02 04 AA)
+emulation RunFor \"0.5\"
+sysbus.gpioPortA.keyA Press
+emulation RunFor \"0.1\"
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"1.5\"
+$(module_says 55 03 00 04 00)
+emulation RunFor \"1\"" \
+    "$(zeros 60) $(start_cmd 4) $(start_cmd 4) $(zeros 60) 55 02 00 00 $(zeros 60) $(start_cmd 4) $(start_cmd 4)" true false \
+    "$(zeros 60) $(start_cmd 4) $(start_cmd 4) $(zeros 60) 55 02 00 00 $(zeros 60) $(start_cmd 4) $(start_cmd 4) 55 12 06 00 $(zeros 14) 08 00 $nkro_none" \
+    "F24 tapped after the 2.4G link comes back from PC sleep (#4)"
 
 exit $fail

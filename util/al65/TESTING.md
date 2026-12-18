@@ -67,6 +67,15 @@ Scenarios (expected USART1 bytes are spelled out in `run.sh`):
   (`55 02 09 4C`), then an NKRO frame with A pressed and one with nothing
 - `24g`: 2.4G switch position: start command for mode 4
 - `usb`: USB switch position: the module stop command
+- `24g-sleep`: 2.4G; the dongle reports the PC asleep, the firmware stops the
+  module and enters STOP mode, pressing A wakes it through EXTI, it restarts
+  the module and the dongle reports connected again. Nothing may be sent then.
+  master taps KC_F24 there and reports `known` (#4, fixed on
+  `claude/remove-wake-f24-tap`); a scenario reported `known` does not fail
+
+A scenario can name the output of a known bug: it is reported as `known`
+without failing, and turns `ok` once the fix lands (then drop the known output
+from `run.sh`).
 
 Not covered anywhere without hardware: USB (enumeration, suspend / wakeup,
 VIA over raw HID), the LED chain timing, the wireless module itself and the
