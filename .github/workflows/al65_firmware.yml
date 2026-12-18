@@ -11,6 +11,13 @@
 #     to the built commit), so the firmware of the latest master always stays
 #     downloadable from the Releases page
 #   - Actions tab, "Run workflow": the same on the chosen branch
+#
+# Next to the build, on every run:
+#   - tests: host tests of the vendor code (util/al65/host_tests) and QMK's
+#     own unit tests (make test:all)
+#   - simulate: the built ELF booted in Renode, checking what it sends to the
+#     wireless module (util/al65/renode/run.sh)
+# The nightly is published only when the build and the tests pass.
 name: AL65 Firmware
 
 on:
@@ -25,6 +32,7 @@ on:
       - "builddefs/**"
       - "lib/**"
       - "data/**"
+      - "tests/**"
       - "Makefile"
       - "paths.mk"
       - "requirements.txt"
@@ -48,6 +56,8 @@ env:
   ARM_TOOLCHAIN: arm-gnu-toolchain-12.3.rel1-x86_64-arm-none-eabi
   ARM_TOOLCHAIN_URL: https://developer.arm.com/-/media/Files/downloads/gnu/12.3.rel1/binrel/arm-gnu-toolchain-12.3.rel1-x86_64-arm-none-eabi.tar.xz
   ARM_TOOLCHAIN_SHA256: 12a2815644318ebcceaf84beabb665d0924b6e79e21048452c5331a56332b309
+  RENODE_VERSION: "1.16.1"
+  RENODE_SHA256: 00e113cdbd0f5354cf2f64bbe3f5a070d8958409542fca66e45ac97d982938c0
   PYTHON_VERSION: "3.13"
   QMK_CLI_VERSION: "1.2.0"
 
@@ -140,9 +150,73 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  # Tests that run on the host: the vendor code (smart_kb16) against stubs,
+  # and QMK's own unit tests (googletest) on this tree's quantum/.
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Submodules
+        run: git submodule update --init --depth 1 lib/googletest lib/printf
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+
+      - name: Python environment
+        run: |
+          uv venv "$RUNNER_TEMP/venv" --python "$PYTHON_VERSION"
+          uv pip install --python "$RUNNER_TEMP/venv" -r requirements.txt "qmk==$QMK_CLI_VERSION"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "QMK_HOME=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+
+      - name: Vendor code host tests
+        run: make -C util/al65/host_tests
+
+      - name: QMK unit tests
+        run: make test:all SKIP_GIT=yes -j"$(nproc)"
+
+  # The built ELF booted in Renode's STM32F103 platform: wake-up and start
+  # commands to the wireless module per switch position, the battery report
+  # and a key press over Bluetooth (see util/al65/renode/run.sh).
+  simulate:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: yunzii-al65-firmware-${{ github.sha }}
+          path: dist
+
+      - name: Host packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends binutils-arm-none-eabi
+
+      - name: Renode
+        run: |
+          curl -sSLf -o "$RUNNER_TEMP/renode.tar.gz" \
+            "https://github.com/renode/renode/releases/download/v$RENODE_VERSION/renode-$RENODE_VERSION.linux-portable-dotnet.tar.gz"
+          echo "$RENODE_SHA256  $RUNNER_TEMP/renode.tar.gz" | sha256sum -c -
+          mkdir -p ~/renode
+          tar xzf "$RUNNER_TEMP/renode.tar.gz" -C ~/renode --strip-components=1
+          rm "$RUNNER_TEMP/renode.tar.gz"
+
+      - name: Simulate
+        run: RENODE=~/renode/renode util/al65/renode/run.sh dist/yunzii_al65_via.elf
+
   nightly:
     if: github.ref == 'refs/heads/master'
-    needs: build
+    needs: [build, tests]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
