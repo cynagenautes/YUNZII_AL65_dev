@@ -2,6 +2,13 @@
 #include "quantum.h"
 
 #define RTC_LOW_BITS_MASK ((uint32_t)0x0000FFFFU)
+
+/* Time (s, the RTC counts at 1 Hz) from the first-level sleep to the alarm
+ * that moves on to the second-level sleep: 26 minutes. A test build can
+ * shorten it, see util/al65/TESTING.md. */
+#ifndef RTC_ALARM_SECONDS
+#define RTC_ALARM_SECONDS 0x618
+#endif
 static uint16_t count_flag;
 
 volatile bool rtc_interrupt_source_flag = false;
@@ -210,7 +217,7 @@ uint8_t Rtc_Config_Api(void) {
     rcu_backup_clock_Enable(); //备份区域的时钟使能
     rcu_power_clock_Enable();  //电源管理时钟使能
     backup_write_Enable();     //备份区允许访问
-    config_time(0x618);        //设置闹钟时间
+    config_time(RTC_ALARM_SECONDS); //设置闹钟时间
     while (!(RTC->CRL & RTC_CRL_RTOFF))
         ; // RTC operation OFF
     RTC->CRL &= ~RTC_CRL_CNF;

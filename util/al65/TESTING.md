@@ -93,6 +93,18 @@ In the emulator any interrupt ends `WFI`, also in STOP mode, where the real
 MCU only wakes on EXTI lines: do not send module bytes to a sleeping keyboard
 in a scenario and take the result for a wake-up by key.
 
+## Sleep tests on the keyboard without the wait
+
+A wireless keyboard left alone sleeps after 10 minutes (first level, the
+module stays on) and 26 minutes later the RTC alarm moves it on to the second
+level (module off). A test build can shorten both, here to 30 seconds each:
+
+    make smart_kb16/mk650:default SKIP_GIT=yes \
+        EXTRAFLAGS="-DRGB_MATRIX_WIRELESS_TIME=30000 -DRTC_ALARM_SECONDS=30"
+
+Rebuild from clean (`rm -rf .build/obj_smart_kb16_mk650_default`) when the
+flags change, and do not publish such a build.
+
 Not covered anywhere without hardware: USB (enumeration, suspend / wakeup,
 VIA over raw HID), the RTC itself (alarm timing), the LED chain timing, the wireless module itself and the
 clone MCU's own quirks.

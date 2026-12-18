@@ -98,7 +98,11 @@ bool        white_rgb_flag = false;
 /***********************休眠***************************/
 // #define     RGB_MATRIX_WIRELESS_TIME    240000  // 原始版本
 // #define     RGB_MATRIX_WIRELESS_TIME    300000  // 5分钟一级休眠版本
+/* Idle time (ms) in a wireless mode before the first-level sleep. A test
+ * build can shorten it, see util/al65/TESTING.md. */
+#ifndef RGB_MATRIX_WIRELESS_TIME
 #define     RGB_MATRIX_WIRELESS_TIME    600000  // 10分钟一级休眠版本
+#endif
 #define     PACKET_SEND_TIME            RGB_MATRIX_WIRELESS_TIME/8000+1
 /*USB跟随休眠*/
 uint8_t  release_count    = 0;  // usb休眠唤醒添加释放包，防止hold键
