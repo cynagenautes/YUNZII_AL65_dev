@@ -17,7 +17,8 @@
 #     own unit tests (make test:all)
 #   - simulate: the built ELF booted in Renode, checking what it sends to the
 #     wireless module (util/al65/renode/run.sh)
-# The nightly is published only when the build and the tests pass.
+# The nightly is published only when the build, the tests and the simulation
+# pass.
 name: AL65 Firmware
 
 on:
@@ -217,7 +218,7 @@ jobs:
 
   nightly:
     if: github.ref == 'refs/heads/master'
-    needs: [build, tests]
+    needs: [build, tests, simulate]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
