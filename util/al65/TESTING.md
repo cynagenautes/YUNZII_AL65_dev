@@ -5,10 +5,10 @@ all of them on every push that touches the firmware.
 
 | Layer | Command | Checks | Time |
 |---|---|---|---|
-| Build + VIA | `make smart_kb16/mk650:via SKIP_GIT=yes` then `uv run --no-project python util/al65/check_via_json.py` | builds with no warnings; the VIA JSON matches the build | 15 s |
+| Build + VIA | `make smart_kb16/mk650:default SKIP_GIT=yes` then `uv run --no-project python util/al65/check_via_json.py` | builds with no warnings; the VIA JSON matches the build | 15 s |
 | Vendor code host tests | `make -C util/al65/host_tests` | `keyboards/smart_kb16/smart_ble.c` (UART protocol to the wireless module) and `mk650/battery.c`, compiled unchanged against stubs | 5 s |
 | QMK unit tests | `make test:all SKIP_GIT=yes -j$(nproc)` | QMK's googletest suites (tap-hold, combos, ...) on this tree's `quantum/` | 2.5 min |
-| Renode | `RENODE=/path/to/renode util/al65/renode/run.sh [elf]` | the real ELF booted on an emulated STM32F103: what reaches the wireless module on USART1 | 1 min |
+| Renode | `RENODE=/path/to/renode util/al65/renode/run.sh [elf]` | the real ELF booted on an emulated STM32F103: what reaches the wireless module on USART1 | 3 min |
 
 ## Vendor code host tests
 
@@ -58,7 +58,9 @@ USB. `run.sh` adds what the firmware needs to reach its main loop:
 - `ICSR.RETTOBASE` is not modelled, so ChibiOS would never switch threads on
   interrupt exit: `run.sh` patches the check in `__port_irq_epilogue` in the
   simulator's memory (not the ELF) to test `EXC_RETURN` instead
-- key A (matrix [2,1]) wired so it can be pressed from the script
+- key A (matrix [2,1]) wired so it can be pressed from the script, its row
+  also to EXTI line 2 (the GPIO model does not pass inputs on to EXTI), so a
+  key edge ends STOP mode
 
 Scenarios (expected USART1 bytes are spelled out in `run.sh`):
 
@@ -68,15 +70,29 @@ Scenarios (expected USART1 bytes are spelled out in `run.sh`):
 - `24g`: 2.4G switch position: start command for mode 4
 - `usb`: USB switch position: the module stop command
 - `24g-sleep`: 2.4G; the dongle reports the PC asleep, the firmware stops the
-  module and enters STOP mode, pressing A wakes it through EXTI, it restarts
-  the module and the dongle reports connected again. Nothing may be sent then.
-  master taps KC_F24 there and reports `known` (#4, fixed on
-  `claude/remove-wake-f24-tap`); a scenario reported `known` does not fail
+  module and enters STOP mode. A 1 ms bounce on a row must not wake it
+  (`key_debounce()` goes back to sleep when the interrupt came from the matrix
+  and no key is down); pressing A wakes it, it restarts the module and the
+  dongle reports connected again. Nothing may be sent then (the vendor code
+  tapped KC_F24 there, #4)
+- `bt-idle-sleep`: Bluetooth, connected, idle past the 10 minute limit (the
+  script moves the idle timestamp back): first-level sleep, STOP mode with the
+  module left on. Pressing A wakes it and A is sent. Idle again, the RTC alarm
+  interrupt wakes it instead (raised by hand, the RTC is not modelled): the
+  firmware goes on to the second-level sleep and stops the module
+
+A line `phase` in a scenario starts a new capture, so the expected output can
+say when something is sent, not only what (`a | | b`: nothing in the second
+phase).
 
 A scenario can name the output of a known bug: it is reported as `known`
 without failing, and turns `ok` once the fix lands (then drop the known output
-from `run.sh`).
+from `run.sh`). None at the moment.
+
+In the emulator any interrupt ends `WFI`, also in STOP mode, where the real
+MCU only wakes on EXTI lines: do not send module bytes to a sleeping keyboard
+in a scenario and take the result for a wake-up by key.
 
 Not covered anywhere without hardware: USB (enumeration, suspend / wakeup,
-VIA over raw HID), the LED chain timing, the wireless module itself and the
+VIA over raw HID), the RTC itself (alarm timing), the LED chain timing, the wireless module itself and the
 clone MCU's own quirks.

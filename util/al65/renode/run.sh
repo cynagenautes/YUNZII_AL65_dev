@@ -8,7 +8,11 @@
 #   24g   2.4G switch position: start command for mode 4
 #   usb   USB switch position: module stop command
 #   24g-sleep  2.4G: the PC sleeps, the keyboard stops the module and enters
-#         STOP mode, a key press wakes it and the link comes back
+#         STOP mode; a key bounce does not wake it, a key press does, and the
+#         link comes back
+#   bt-idle-sleep  Bluetooth, connected and idle: first-level sleep (STOP
+#         mode, module left on); a key press wakes it; idle again, the RTC
+#         alarm wakes it instead and it goes on to the second-level sleep
 #
 # Usage: util/al65/renode/run.sh [firmware.elf]
 #   default ELF: the newest .build/smart_kb16_mk650_*.elf
@@ -84,14 +88,16 @@ sysbus.gpioPortA OnGPIO 3 true
 sysbus.gpioPortA OnGPIO 4 true
 # Key A = matrix [2,1]: row PA2, column PB2. PA2 = PB2 OR keyA, keyA an inverted
 # button (high while released): PA2 goes low only while the key is held and its
-# column is selected.
+# column is selected. The GPIO port model does not pass its inputs on to EXTI,
+# so the row is wired to EXTI line 2 as well (AFIO_EXTICR selects port A for
+# it in set_row_and_col_when_sleep()): a key edge ends STOP mode.
 machine LoadPlatformDescriptionFromString """
 keyA: Miscellaneous.Button @ gpioPortA 2
     invert: true
     -> orA2@1
 orA2: Miscellaneous.CombinedInput @ none
     numberOfInputs: 2
-    -> gpioPortA@2
+    -> gpioPortA@2 | exti@2
 gpioPortB:
     2 -> orA2@0
 """
@@ -116,15 +122,33 @@ start_cmd() { echo -n "55 14 00 0$1 59 55 4e 5a 49 49 20 41 4c 36 35 20 42 54 3$
 fail=0
 # $1 name, $2 script body, $3 expected hex, $4 C15 level, $5 C14 level,
 # $6 (optional) the output of a known, not yet fixed bug, $7 its description:
-# reported without failing, so the scenario turns "ok" once the fix lands
+# reported without failing, so the scenario turns "ok" once the fix lands.
+# A line "phase" in the body starts a new capture: the expected hex then names
+# the output of each phase, separated by "|" (an empty phase: nothing sent).
 run() {
-    local name=$1
-    { base_script "$WORK/$name.bin" "$4" "$5"; echo "$2"; echo quit; } > "$WORK/$name.resc"
-    rm -f "$WORK/$name.bin"
+    local name=$1 n=0 body="" line
+    rm -f "$WORK/$name".*.bin
+    while IFS= read -r line; do
+        if [ "$line" = phase ]; then
+            body+="sysbus.usart1 CloseFileBackend @$WORK/$name.$n.bin"$'\n'
+            n=$((n + 1))
+            body+="sysbus.usart1 CreateFileBackend @$WORK/$name.$n.bin true"$'\n'
+        else
+            body+="$line"$'\n'
+        fi
+    done <<< "$2"
+    { base_script "$WORK/$name.0.bin" "$4" "$5"; echo -n "$body"; echo quit; } > "$WORK/$name.resc"
     (cd "$(dirname "$(command -v "$RENODE" || echo "$RENODE")")" &&
         timeout 900 "$RENODE" --disable-gui --console --plain -e "include @$WORK/$name.resc" < /dev/null > "$WORK/$name.log" 2>&1) || true
-    local got exp known
-    got=$(hex "$WORK/$name.bin" 2>/dev/null || true)
+    local got="" exp known i bytes=0
+    for ((i = 0; i <= n; i++)); do
+        [ $i = 0 ] || got+=" | "
+        if [ -f "$WORK/$name.$i.bin" ]; then
+            got+=$(hex "$WORK/$name.$i.bin")
+            bytes=$((bytes + $(stat -c %s "$WORK/$name.$i.bin")))
+        fi
+    done
+    got=$(echo "$got" | tr -s ' ' | sed 's/^ //; s/ $//')
     exp=$(echo "$3" | tr -s ' ' | sed 's/^ //; s/ $//')
     known=$(echo "${6:-}" | tr -s ' ' | sed 's/^ //; s/ $//')
     if grep -q "FAULT\|There was an error\|Out of memory" "$WORK/$name.log"; then
@@ -138,7 +162,7 @@ run() {
         echo "  expected: $exp"
         fail=1
     else
-        echo "ok   $name ($(stat -c %s "$WORK/$name.bin") bytes on USART1)"
+        echo "ok   $name ($bytes bytes on USART1)"
     fi
 }
 
@@ -163,27 +187,71 @@ run 24g 'emulation RunFor "1.5"' "$(zeros 60) $(start_cmd 4) $(start_cmd 4)" tru
 
 run usb 'emulation RunFor "1.5"' "$(zeros 60) 55 02 00 00" true true
 
-# 2.4G, the dongle reports the PC asleep (55 03 02 04 AA): the firmware stops
-# the module (Second_Level_Sleep: wake-up bytes + 55 02 00 00) and enters STOP
-# mode. Pressing A wakes it through EXTI (released before the link is back, so
-# it is not sent); it restarts the module, and the dongle reports connected.
-# Nothing is sent after that. The vendor code tapped KC_F24 there (NKRO bit
-# 0x73 set, then cleared): issue #4, branch claude/remove-wake-f24-tap.
 module_says() { local b; for b in "$@"; do echo "sysbus.usart1 WriteChar 0x$b"; done; }
+wake_up="$(zeros 60)"
+module_stop="55 02 00 00"
+
+# 2.4G, the dongle reports the PC asleep (55 03 02 04 AA): the firmware stops
+# the module (Second_Level_Sleep: wake-up bytes + stop command) and enters
+# STOP mode. Then, one phase each:
+#   - a 1 ms bounce on the row of A: the EXTI interrupt ends STOP mode,
+#     key_debounce() finds no key down and goes back to sleep. Nothing sent.
+#     (It only does so when the interrupt came from a matrix line; if that
+#     is not noticed, the keyboard wakes up here.)
+#   - A pressed for 100 ms: the firmware wakes up and restarts the module (the
+#     key is released before the link is back, so it is not sent)
+#   - the dongle reports connected: nothing sent. The vendor code tapped
+#     KC_F24 here (issue #4).
 run 24g-sleep "
 emulation RunFor \"1.5\"
 $(module_says 55 03 00 04 00)
 emulation RunFor \"0.5\"
 $(module_says 55 03 02 04 AA)
 emulation RunFor \"0.5\"
+phase
+sysbus.gpioPortA.keyA Press
+emulation RunFor \"0.001\"
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"0.5\"
+phase
 sysbus.gpioPortA.keyA Press
 emulation RunFor \"0.1\"
 sysbus.gpioPortA.keyA Release
 emulation RunFor \"1.5\"
+phase
 $(module_says 55 03 00 04 00)
 emulation RunFor \"1\"" \
-    "$(zeros 60) $(start_cmd 4) $(start_cmd 4) $(zeros 60) 55 02 00 00 $(zeros 60) $(start_cmd 4) $(start_cmd 4)" true false \
-    "$(zeros 60) $(start_cmd 4) $(start_cmd 4) $(zeros 60) 55 02 00 00 $(zeros 60) $(start_cmd 4) $(start_cmd 4) 55 12 06 00 $(zeros 14) 08 00 $nkro_none" \
-    "F24 tapped after the 2.4G link comes back from PC sleep (#4)"
+    "$wake_up $(start_cmd 4) $(start_cmd 4) $wake_up $module_stop | | $wake_up $(start_cmd 4) $(start_cmd 4) |" true false
+
+# Bluetooth, connected. The idle time is set past the 10 minute limit
+# (RGB_MATRIX_WIRELESS_TIME) by moving wireless_no_operation_time back:
+# first-level sleep, STOP mode with the module left on and the RTC alarm
+# armed. Then, one phase each:
+#   - A pressed: awake again. The module was left on: no stop command, one
+#     start command, and A is sent
+#   - idle again, and this time the RTC alarm interrupt (IRQ 41, raised by hand
+#     with ALRF set: the RTC is not modelled) ends STOP mode: the handler
+#     (VectorE4) tells sleep_mode(), which goes on to the second-level sleep
+#     and stops the module
+idle_10min='sysbus WriteDoubleWord `sysbus GetSymbolAddress "wireless_no_operation_time"` 0xFFF00000'
+run bt-idle-sleep "
+emulation RunFor \"3\"
+$(module_says 55 03 00 01 00)
+emulation RunFor \"0.5\"
+$idle_10min
+emulation RunFor \"0.5\"
+phase
+sysbus.gpioPortA.keyA Press
+emulation RunFor \"0.1\"
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"1\"
+phase
+$idle_10min
+emulation RunFor \"0.5\"
+sysbus Tag <0x40002804, 0x40002807> \"RTC_CRL\" 0x0000002A
+sysbus.nvic OnGPIO 41 true
+sysbus.nvic OnGPIO 41 false
+emulation RunFor \"1\"" \
+    "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $wake_up $(start_cmd 1) $nkro_a $nkro_none | $wake_up $module_stop" false true
 
 exit $fail
