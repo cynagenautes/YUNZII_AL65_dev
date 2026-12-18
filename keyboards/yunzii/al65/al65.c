@@ -11,11 +11,6 @@
 #define AL65_EECONFIG_MARK 0x414C3635UL
 
 void keyboard_pre_init_kb(void) {
-    /* Columns use PA14 (SWCLK), PA15 and PB3: release both SWD and JTAG
-     * (the board file only releases JTAG). No debugger can attach after
-     * this, as with the vendor firmware. */
-    AFIO->MAPR = (AFIO->MAPR & ~AFIO_MAPR_SWJ_CFG_Msk) | AFIO_MAPR_SWJ_CFG_DISABLE;
-
     /* The board file sets DR10 to RTC_BOOTLOADER_FLAG on every boot, so that
      * any reset enters the bootloader. The vendor firmware never did, and
      * its bootloader is a modified one: keep the vendor behaviour. */
@@ -33,6 +28,22 @@ void keyboard_pre_init_kb(void) {
     }
 
     keyboard_pre_init_user();
+}
+
+void keyboard_post_init_kb(void) {
+    /* Columns use PA14 (SWCLK), PA15 and PB3: release both SWD and JTAG
+     * (the board file only releases JTAG). No debugger can attach after
+     * this, as with the vendor firmware.
+     *
+     * Written the way the vendor firmware does it, the only way seen to
+     * work on the keyboard: back to the reset value first, then SWD and
+     * JTAG off, here after the matrix is set up. A single write of
+     * SWJ_CFG_DISABLE in keyboard_pre_init_kb() left PA14 to SWD (stage 0
+     * test: the keys of column 8 were dead), why is not known. */
+    AFIO->MAPR = (AFIO->MAPR & ~AFIO_MAPR_SWJ_CFG_Msk);
+    AFIO->MAPR |= AFIO_MAPR_SWJ_CFG_DISABLE;
+
+    keyboard_post_init_user();
 }
 
 void eeconfig_init_kb(void) {
