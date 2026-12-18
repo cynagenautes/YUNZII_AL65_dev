@@ -65,7 +65,11 @@ USB. `run.sh` adds what the firmware needs to reach its main loop:
 
 - `models/rcc_cfgr.py`: clock switch status follows the switch request
 - `models/dwt.py`: a cycle counter for ChibiOS polled delays (`wait_us`)
-- `models/adc.py`: ADC1 with fixed readings (battery about 3.9 V, 76 %)
+- `models/adc.py`: ADC1 with fixed readings (battery about 3.9 V, 76 %),
+  read polled (the vendor firmware) or through DMA (ChibiOS' ADC driver, the
+  port): then the model writes the readings to the memory DMA1 channel 1
+  points at, sets its flags and raises its interrupt
+- `models/dma.py`: DMA1's registers (no transfers of its own)
 - tags: LSI ready, RTC synchronised, 128 KB flash size signature
 - the settings storage starts blank (0xFF) at `0x0807E000`, where both
   firmwares put it (#19)

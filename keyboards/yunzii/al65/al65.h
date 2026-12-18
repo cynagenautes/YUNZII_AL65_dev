@@ -4,6 +4,7 @@
 #pragma once
 
 #include "quantum.h"
+#include "battery_level.h"
 
 /* The layers of the default keymap, as in the vendor firmware. AL_MAC and
  * AL_WIN move the default layer between the two halves (BASE <-> BASE,
@@ -70,3 +71,10 @@ bool    al65_host_reachable(void); // USB, or the wireless link is up
 bool al65_wireless_key(uint16_t keycode, bool pressed);
 /* The LED of the wireless host, while connecting / pairing / just connected */
 bool al65_wireless_indicator(uint8_t *led, uint8_t *r, uint8_t *g, uint8_t *b);
+
+/* battery_monitor.c */
+uint8_t          al65_battery_level(void);  // the level shown, 0-100
+battery_charge_t al65_battery_charge(void);
+bool             al65_battery_low(void); // not charging, 10 % or less
+void             al65_battery_task(void);
+extern bool      al65_led_battery_query; // AL_BATT held: the level on the number row

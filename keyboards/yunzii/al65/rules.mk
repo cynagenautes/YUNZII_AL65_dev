@@ -17,3 +17,8 @@ BLUETOOTH_ENABLE = yes
 BLUETOOTH_DRIVER = custom
 UART_DRIVER_REQUIRED = yes
 SRC += module.c wireless.c
+
+# The battery (battery_monitor.c, battery_level.c) on QMK's battery feature
+BATTERY_ENABLE = yes
+BATTERY_DRIVER = custom
+SRC += battery_level.c battery_monitor.c

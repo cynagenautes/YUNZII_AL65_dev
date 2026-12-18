@@ -60,7 +60,7 @@ env:
   KEYMAP: default
   # Renode scenarios the port passes so far (util/al65/renode/run.sh); the
   # others check what only the vendor firmware does yet. Empty: all.
-  RENODE_SCENARIOS: boot leds usb 24g
+  RENODE_SCENARIOS: boot leds usb 24g bt
   ARM_TOOLCHAIN: arm-gnu-toolchain-12.3.rel1-x86_64-arm-none-eabi
   ARM_TOOLCHAIN_URL: https://developer.arm.com/-/media/Files/downloads/gnu/12.3.rel1/binrel/arm-gnu-toolchain-12.3.rel1-x86_64-arm-none-eabi.tar.xz
   ARM_TOOLCHAIN_SHA256: 12a2815644318ebcceaf84beabb665d0924b6e79e21048452c5331a56332b309

@@ -8,7 +8,7 @@
 
 /* Battery level and charge state from the B1 reading, as the vendor
  * firmware computes them (keyboards/smart_kb16/mk650/battery.c). No
- * hardware here: battery.c feeds it, the host tests check it. */
+ * hardware here: battery_monitor.c feeds it, the host tests check it. */
 
 /* The battery reading the thresholds below are in: B1 (ADC channel 9)
  * against the internal reference (channel 17), so the same at any ADC

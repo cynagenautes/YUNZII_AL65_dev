@@ -106,6 +106,7 @@ static void reset_task(void) {
 
 void housekeeping_task_kb(void) {
     reset_task();
+    al65_battery_task();
     al65_lighting_task();
     housekeeping_task_user();
 }
@@ -138,6 +139,10 @@ static bool press_as(uint16_t keycode, keyrecord_t *record) {
 
 bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
     if (!process_record_user(keycode, record)) {
+        return false;
+    }
+    /* With a low battery the lighting stays off, and so do its keys */
+    if (al65_battery_low() && (IS_RGB_MATRIX_KEYCODE(keycode) || IS_UNDERGLOW_KEYCODE(keycode) || (keycode >= AL_UGMD && keycode <= AL_UGVD))) {
         return false;
     }
     switch (keycode) {
@@ -205,8 +210,10 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
             if (record->event.pressed) {
                 wl_stress();
             }
+#else
+            al65_led_battery_query = record->event.pressed;
 #endif
-            return false; // stage 4
+            return false;
         case AL_24G ... AL_BT3:
             al65_wireless_key(keycode, record->event.pressed);
             return false;

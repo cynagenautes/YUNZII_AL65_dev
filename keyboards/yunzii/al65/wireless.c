@@ -20,9 +20,9 @@
  *     for as long as the keyboard would stay awake (10 minutes since the
  *     last key)
  *
- * Not here yet (stage 4 of the port, issue #13): the battery level sent on
- * Bluetooth, the sleep modes and their time-outs (the vendor firmware gave
- * up connecting after 20 s, pairing after 60 s).
+ * The battery level on Bluetooth is battery_monitor.c's. Not here yet
+ * (stage 4 of the port, issue #13): the sleep modes and their time-outs
+ * (the vendor firmware gave up connecting after 20 s, pairing after 60 s).
  */
 
 #include "al65.h"

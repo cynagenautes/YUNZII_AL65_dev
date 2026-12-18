@@ -42,3 +42,6 @@
  * updates the wireless module's firmware through the keyboard sends 64-byte
  * packets (module.c, module_relay_*). VIA works with either size. */
 #define RAW_EPSIZE 64
+
+/* The battery is read every 10 s (battery_monitor.c), as the vendor firmware */
+#define BATTERY_SAMPLE_INTERVAL 10000

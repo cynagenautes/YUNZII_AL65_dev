@@ -36,6 +36,9 @@ _Static_assert(KEY_LEDS + UNDERGLOW_LEDS == WS2812_LED_COUNT, "the chain is the 
 #define INDICATOR_VAL 144
 #define WHITE_KEYS_VAL 60      // AL_WHTE, and the flash before a settings reset
 #define WHITE_UNDERGLOW_VAL 28 // AL_WHTE
+#define CHARGE_LED 0           // space bar: green for 5 s once charging, red blink when low
+#define CHARGE_LED_MS 5000
+#define BATTERY_FIRST_LED 54 // 1 on the number row: the level in tens
 
 /*
  * The underglow strip is 85 LEDs long for rgblight's effects, but only the
@@ -57,6 +60,7 @@ static bool    frame_dirty = true; // and its effect finished drawing
 
 bool    al65_led_white;
 uint8_t al65_led_reset_flash = AL65_RESET_FLASH_NONE;
+bool    al65_led_battery_query;
 
 static bool suspended;
 
@@ -139,6 +143,8 @@ const rgblight_driver_t rgblight_driver = {
 typedef struct {
     bool    caps_lock, win_lock, white, suspended;
     uint8_t reset_flash;
+    bool    battery_low, low_blink_on, charging_led;
+    uint8_t battery_query; // 0, or the level shown + 1 while AL_BATT is held
     bool    host_led; // the wireless host's LED (wireless.c)
     uint8_t host_led_index;
     pixel_t host_led_color;
@@ -156,11 +162,34 @@ static overlay_t current_overlay(void) {
     };
     pixel_t *c = &o.host_led_color;
     o.host_led = al65_wireless_indicator(&o.host_led_index, &c->r, &c->g, &c->b);
+
+    static uint32_t charging_since;
+    static bool     was_charging;
+    bool            charging = al65_battery_charge() == BATTERY_CHARGING;
+    if (charging && !was_charging) charging_since = timer_read32();
+    was_charging   = charging;
+    o.charging_led = charging && timer_elapsed32(charging_since) < CHARGE_LED_MS;
+    o.battery_low  = al65_battery_low();
+    o.low_blink_on = o.battery_low && timer_read32() % 400 >= 300; // 100 ms of 400
+    if (al65_led_battery_query && al65_battery_charge() == BATTERY_NOT_CHARGING) {
+        o.battery_query = al65_battery_level() + 1;
+    }
     return o;
 }
 
 static pixel_t key_pixel(const overlay_t *o, uint8_t i) {
     pixel_t p = keys[i];
+    if (o->battery_low) {
+        p = (pixel_t){0, 0, 0}; // the lighting is off on a low battery
+    }
+    if (o->battery_query) { // the level in tens on 1..0, red / yellow / green
+        uint8_t level = o->battery_query - 1;
+        uint8_t n     = level ? (level - 1) / 10 + 1 : 1;
+        p             = (pixel_t){0, 0, 0};
+        if (i >= BATTERY_FIRST_LED && i < BATTERY_FIRST_LED + n) {
+            p = level <= 30 ? (pixel_t){INDICATOR_VAL, 0, 0} : level <= 70 ? (pixel_t){INDICATOR_VAL, INDICATOR_VAL, 0} : (pixel_t){0, INDICATOR_VAL, 0};
+        }
+    }
     if (o->host_led && i == o->host_led_index) {
         p = o->host_led_color;
     }
@@ -169,6 +198,12 @@ static pixel_t key_pixel(const overlay_t *o, uint8_t i) {
     }
     if (o->win_lock && i == WIN_LOCK_LED) {
         p = (pixel_t){INDICATOR_VAL, INDICATOR_VAL, INDICATOR_VAL};
+    }
+    if (i == CHARGE_LED && o->charging_led) {
+        p = (pixel_t){0, INDICATOR_VAL, 0};
+    }
+    if (i == CHARGE_LED && o->battery_low) {
+        p = o->low_blink_on ? (pixel_t){INDICATOR_VAL, 0, 0} : (pixel_t){0, 0, 0};
     }
     if (o->reset_flash != AL65_RESET_FLASH_NONE) {
         p = o->reset_flash == AL65_RESET_FLASH_LIT ? (pixel_t){WHITE_KEYS_VAL, WHITE_KEYS_VAL, WHITE_KEYS_VAL} : (pixel_t){0, 0, 0};
@@ -181,6 +216,9 @@ static pixel_t key_pixel(const overlay_t *o, uint8_t i) {
 
 static pixel_t underglow_pixel(const overlay_t *o, uint8_t i) {
     pixel_t p = i < UNDERGLOW_CHAIN_HEAD ? underglow[i] : underglow[underglow_tail[i - UNDERGLOW_CHAIN_HEAD]];
+    if (o->battery_low) {
+        p = (pixel_t){0, 0, 0};
+    }
     if (o->white) {
         p = (pixel_t){WHITE_UNDERGLOW_VAL, WHITE_UNDERGLOW_VAL, WHITE_UNDERGLOW_VAL};
     }
