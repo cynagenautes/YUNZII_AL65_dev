@@ -107,6 +107,7 @@ uint8_t  release_count    = 0;  // usb休眠唤醒添加释放包，防止hold�
 uint8_t  usb_suspend_flag = 2;  // usb检测到suspend标志位;0：ACTIVE和在USB模式下;1:SUSPEND和在USB模式下;2:不在0,1的情况；
 uint32_t usb_suspend_time;      // usb检测到suspend计时
 uint32_t wakeup_count;
+bool     usb_wakeup_nudge_mouse = false; // a key woke us from USB suspend: see avoid_hold_key_when_usb_wakeup()
 /*无线模式超时休眠*/
 bool     wakeup_first_sleep_flag      = false;
 uint32_t wakeup_first_sleep_time;
@@ -551,6 +552,10 @@ void usb_suspend_power_down(void) {
     SCB->SCR |= SCB_SCR_SLEEPDEEP_Msk;
     __WFI();
     SCB->SCR &= ~SCB_SCR_SLEEPDEEP_Msk;
+    /* Set only by the row EXTI lines (INTERRUPT_TRIGGER_0-4 in config.h):
+     * a key woke us, not the host resuming the bus. key_debounce() clears it,
+     * and returns only once a key is really down. */
+    bool woke_by_key = interrupt_source_flag;
     key_debounce();
     SCB->SCR   &= ~SCB_SCR_SLEEPDEEP_Msk;
     EXTI->IMR  &= ~(1 << 18);
@@ -569,6 +574,7 @@ void usb_suspend_power_down(void) {
     release_count    = 2;
     usb_suspend_flag = 2;
     wakeup_count     = 0;
+    usb_wakeup_nudge_mouse = woke_by_key;
     /*一旦进入休眠，之前的恢复出厂将会失效*/
     variable_init();
     loop10hz_token   = defer_exec(LOOP_10HZ_PERIOD, loop_10Hz, NULL);
@@ -699,15 +705,27 @@ void key_nkro_toggle(void) {
 }
 
 /*
- * Send empty reports after a USB wakeup so no key stays held.
+ * After a USB wakeup, send empty reports so no key stays held, and, if a key
+ * woke us, move the mouse one step and back.
  *
- * The vendor code also tapped KC_F24 here, and in the 2.4G reconnect path,
- * so the host saw input right after waking. It went even when the host woke
- * by itself, and F24 can be bound on the host. QMK upstream sends no extra
- * input after a remote wakeup, so neither do we.
+ * usb_suspend_power_down() restarts the USB driver after the remote wakeup,
+ * so the key that woke us never reaches the host. With no input at all, the
+ * host wakes but may keep its screen off: on Android a second key press was
+ * needed. The vendor code tapped KC_F24 here for that, even when the host
+ * woke by itself, and F24 can be bound on the host. A mouse move there and
+ * back is input to the host, types nothing and binds to nothing (as Keychron
+ * does on USB).
+ *
+ * 2.4G needs neither: the dongle wakes the host when the link comes back.
  */
 void avoid_hold_key_when_usb_wakeup(void) {
     if(USB_DRIVER.state == USB_ACTIVE){
+        if (usb_wakeup_nudge_mouse) {
+            static report_mouse_t nudge[2] = {{.x = 1}, {.x = -1}};
+            usb_wakeup_nudge_mouse = false;
+            host_mouse_send(&nudge[0]);
+            host_mouse_send(&nudge[1]);
+        }
         if(release_count){
             if(wakeup_count == 0){
                 if (keymap_config.nkro == 1) {
