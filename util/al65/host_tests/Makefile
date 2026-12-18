@@ -23,7 +23,7 @@ INC     := -Istubs -I. -I$(ROOT)/tmk_core/protocol -I$(ROOT)/quantum -I$(KB) -I$
 
 COMMON  := check.c fakes.c
 
-TESTS   := $(BUILD)/test_smart_ble $(BUILD)/test_battery $(BUILD)/test_module
+TESTS   := $(BUILD)/test_smart_ble $(BUILD)/test_battery $(BUILD)/test_module $(BUILD)/test_battery_level
 
 .PHONY: test clean
 test: $(TESTS)
@@ -40,6 +40,10 @@ $(BUILD)/test_battery: test_battery.c $(COMMON) $(KB)/mk650/battery.c $(wildcard
 $(BUILD)/test_module: test_module.c $(COMMON) $(PORT)/module.c $(PORT)/module.h $(wildcard stubs/*.h) check.h
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(DEFS) $(INC) -I$(PORT) -o $@ test_module.c $(COMMON) $(PORT)/module.c
+
+$(BUILD)/test_battery_level: test_battery_level.c $(COMMON) $(PORT)/battery_level.c $(PORT)/battery_level.h check.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(DEFS) $(INC) -I$(PORT) -o $@ test_battery_level.c $(COMMON) $(PORT)/battery_level.c
 
 clean:
 	rm -rf $(BUILD)
