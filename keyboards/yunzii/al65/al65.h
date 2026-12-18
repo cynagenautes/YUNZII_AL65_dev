@@ -59,6 +59,10 @@ void           al65_lighting_task(void);
 bool           al65_lighting_toggle(void);
 
 /* wireless.c */
+enum link_state { LINK_OFF, LINK_CONNECTING, LINK_PAIRING, LINK_CONNECTED };
+enum link_state al65_link(void);
+uint32_t        al65_link_elapsed(void); // since the link state last changed
+void            al65_wireless_restart(void);
 enum al65_mode {
     AL65_MODE_USB,
     AL65_MODE_BT,
@@ -75,6 +79,26 @@ bool al65_wireless_indicator(uint8_t *led, uint8_t *r, uint8_t *g, uint8_t *b);
 /* battery_monitor.c */
 uint8_t          al65_battery_level(void);  // the level shown, 0-100
 battery_charge_t al65_battery_charge(void);
-bool             al65_battery_low(void); // not charging, 10 % or less
+bool             al65_battery_low(void);   // not charging, 10 % or less
+bool             al65_battery_empty(void); // not charging, 0 %
 void             al65_battery_task(void);
 extern bool      al65_led_battery_query; // AL_BATT held: the level on the number row
+
+void al65_battery_report_again(void); // after a sleep: send the level again
+
+/* sleep.c. No key for this long, connected wirelessly: first-level
+ * sleep. A test build can shorten it (util/al65/TESTING.md). */
+#ifndef AL65_IDLE_SLEEP_MS
+#    define AL65_IDLE_SLEEP_MS 600000 // 10 minutes
+#endif
+void al65_sleep_task(void);
+extern uint32_t al65_idle_since; // the last key, connection or wake-up
+
+/* rtc_alarm.c */
+extern volatile bool al65_rtc_alarm_fired;
+bool                 al65_rtc_alarm_init(void);
+void                 al65_rtc_alarm_arm(void);
+void                 al65_rtc_alarm_disarm(void);
+
+/* lighting.c: all dark, LED power off (the keyboard sleeps, or the PC) */
+void al65_lighting_sleep(bool sleeping);

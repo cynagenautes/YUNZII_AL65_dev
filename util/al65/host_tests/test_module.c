@@ -355,6 +355,34 @@ static void test_relay_from_module(void) {
     CHECK_BYTES(out, 64, exp, 64);
 }
 
+/* After the first-level sleep: the next report is preceded by the wake-up
+ * bytes and one start command (the vendor's smart_ble_wakeup()). */
+static void test_wake_before_next_report(void) {
+    connected_on(MODULE_BT2);
+    module_wake_before_next_report();
+    report_keyboard_t a = {.keys = {0x04}};
+    module_send_keyboard(&a);
+    run(20);
+    CHECK_EQ(count_zeros(0), 60);
+    CHECK_BYTES(fake_uart_tx + 60, 22, start_bt2, 22);
+    CHECK_EQ(fake_uart_tx_len, 60 + 22 + 11);
+    CHECK_EQ(fake_uart_tx[60 + 22], 0x55);
+    /* only once */
+    fake_uart_reset();
+    module_send_keyboard(&a);
+    run(20);
+    CHECK_EQ(fake_uart_tx_len, 11);
+}
+
+/* module_flush() sends what is queued before returning */
+static void test_flush(void) {
+    fake_uart_reset();
+    module_stop();
+    CHECK_EQ(fake_uart_tx_len, 60);
+    module_flush();
+    CHECK_EQ(fake_uart_tx_len, 64);
+}
+
 int main(void) {
     RUN(test_start_wakes_waits_and_sends_twice);
     RUN(test_start_24g_and_out_of_range);
@@ -377,5 +405,7 @@ int main(void) {
     RUN(test_relay_to_module);
     RUN(test_relay_waits_for_queued_frames);
     RUN(test_relay_from_module);
+    RUN(test_wake_before_next_report);
+    RUN(test_flush);
     return check_summary("module");
 }

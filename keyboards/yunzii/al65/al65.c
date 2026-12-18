@@ -107,6 +107,7 @@ static void reset_task(void) {
 void housekeeping_task_kb(void) {
     reset_task();
     al65_battery_task();
+    al65_sleep_task();
     al65_lighting_task();
     housekeeping_task_user();
 }
@@ -237,6 +238,8 @@ void keyboard_post_init_kb(void) {
     if (default_layer_is_mac()) {
         win_lock_leave_win_half();
     }
+
+    al65_rtc_alarm_init();
 
     keyboard_post_init_user();
 }

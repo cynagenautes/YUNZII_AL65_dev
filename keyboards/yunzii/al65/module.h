@@ -25,6 +25,12 @@ void module_pair(uint8_t mode);  // pair with a new host on that mode
 void module_stop(void);          // off (USB position)
 void module_keepalive(void);     // short run of wake-up bytes while idle
 
+/* Send everything queued now, waiting the module's pace (before sleeping). */
+void module_flush(void);
+/* After the keyboard slept with the module left on: wake the module up and
+ * restart it on the current mode before the next report. */
+void module_wake_before_next_report(void);
+
 /* Reports, sent only while connected, in order, spaced by the module's pace
  * (8 ms on Bluetooth, 2 ms on 2.4 GHz). */
 void module_send_keyboard(const report_keyboard_t *report);

@@ -42,6 +42,7 @@ static battery_charge_state_t charge;
 static battery_level_state_t  level;
 static uint16_t               value;
 static bool                   report_pending;
+static uint32_t               report_hold_from; // and not before a second from then
 
 /* The mean of SAMPLES readings of one channel without the lowest and the
  * highest. */
@@ -94,8 +95,18 @@ battery_charge_t al65_battery_charge(void) {
     return charge.state;
 }
 
+/* 0 % and not charging, from a real reading (a failed one leaves it 0) */
+bool al65_battery_empty(void) {
+    return value > 0 && level.shown == 0 && charge.state == BATTERY_NOT_CHARGING;
+}
+
 bool al65_battery_low(void) {
     return charge.state == BATTERY_NOT_CHARGING && level.shown <= 10;
+}
+
+void al65_battery_report_again(void) {
+    report_pending   = true;
+    report_hold_from = timer_read32(); // the key that woke us is not "activity" yet
 }
 
 void al65_battery_task(void) {
@@ -111,7 +122,7 @@ void al65_battery_task(void) {
         report_pending = true; // a new connection learns the level
     }
     was_connected = connected;
-    if (connected && report_pending && last_input_activity_elapsed() >= REPORT_IDLE_MS) {
+    if (connected && report_pending && last_input_activity_elapsed() >= REPORT_IDLE_MS && timer_elapsed32(report_hold_from) >= REPORT_IDLE_MS) {
         report_pending = false;
         module_send_battery(level.shown);
     }

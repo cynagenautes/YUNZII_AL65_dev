@@ -249,17 +249,12 @@ void al65_lighting_task(void) {
     }
 }
 
-/* USB suspend (the PC asleep): all dark, as in the vendor firmware. The
- * effects keep running and show again on wake-up. */
-void suspend_power_down_kb(void) {
-    suspended = true;
-    al65_lighting_task();
-    suspend_power_down_user();
-}
-
-void suspend_wakeup_init_kb(void) {
-    suspended = false;
-    suspend_wakeup_init_user();
+/* The keyboard or the PC sleeps (sleep.c): all dark and the LED power
+ * off, as in the vendor firmware. The effects keep their state and show
+ * again on wake-up. */
+void al65_lighting_sleep(bool sleeping) {
+    suspended = sleeping;
+    al65_lighting_task(); // the dark frame, and A7 low, now
 }
 
 /* RM_TOGG switches the key lighting and the underglow together, on if

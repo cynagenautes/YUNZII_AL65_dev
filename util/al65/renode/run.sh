@@ -313,8 +313,8 @@ $(module_says 55 03 00 04 00)
 emulation RunFor \"1\"" \
     "$wake_up $(start_cmd 4) $(start_cmd 4) $wake_up $module_stop | | $wake_up $(start_cmd 4) $(start_cmd 4) |" true false
 
-# Bluetooth, connected. The idle time is set past the 10 minute limit
-# (RGB_MATRIX_WIRELESS_TIME) by moving wireless_no_operation_time back:
+# Bluetooth, connected. The idle time is set past the 10 minute limit by
+# moving the time of the last key back:
 # first-level sleep, STOP mode with the module left on and the RTC alarm
 # armed. Then, one phase each:
 #   - A pressed: awake again. The module was left on: no stop command, one
@@ -323,7 +323,10 @@ emulation RunFor \"1\"" \
 #     with ALRF set: the RTC is not modelled) ends STOP mode: the handler
 #     (VectorE4) tells sleep_mode(), which goes on to the second-level sleep
 #     and stops the module
-idle_10min='sysbus WriteDoubleWord `sysbus GetSymbolAddress "wireless_no_operation_time"` 0xFFF00000'
+# the time of the last key: the vendor's wireless_no_operation_time, the port's al65_idle_since
+idle_var=wireless_no_operation_time
+if "$NM" "$ELF" | awk '$3 == "al65_idle_since" {found = 1} END {exit !found}'; then idle_var=al65_idle_since; fi
+idle_10min="sysbus WriteDoubleWord \`sysbus GetSymbolAddress \"$idle_var\"\` 0xFFF00000"
 run bt-idle-sleep "
 emulation RunFor \"3\"
 $(module_says 55 03 00 01 00)

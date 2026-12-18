@@ -110,9 +110,9 @@ firmware sends them):
   interrupt wakes it instead (raised by hand, the RTC is not modelled): the
   firmware goes on to the second-level sleep and stops the module
 
-`SCENARIOS="boot usb"` runs only those. CI runs the ones the port passes so
-far (`RENODE_SCENARIOS` in the workflow); the list grows with the port's
-stages until it is all of them.
+`SCENARIOS="boot usb"` runs only those. CI runs them all on the port
+(`RENODE_SCENARIOS` in the workflow): since stage 4 it does what the vendor
+firmware does in every one of them.
 
 A line `phase` in a scenario starts a new capture, so the expected output can
 say when something is sent, not only what (`a | | b`: nothing in the second
@@ -145,14 +145,15 @@ publish such a build.
 
 A wireless keyboard left alone sleeps after 10 minutes (first level, the
 module stays on) and 26 minutes later the RTC alarm moves it on to the second
-level (module off). A test build of the vendor firmware (on `master`) can shorten both, here to
-30 seconds each:
+level (module off). A test build can shorten both, here to 30 seconds each:
 
-    make smart_kb16/mk650:default SKIP_GIT=yes \
-        EXTRAFLAGS="-DRGB_MATRIX_WIRELESS_TIME=30000 -DRTC_ALARM_SECONDS=30"
+    make yunzii/al65:default SKIP_GIT=yes \
+        EXTRAFLAGS="-DAL65_IDLE_SLEEP_MS=30000 -DRTC_ALARM_SECONDS=30"
 
-Rebuild from clean (`rm -rf .build/obj_smart_kb16_mk650_default`) when the
-flags change, and do not publish such a build.
+(The vendor firmware on `master`: `make smart_kb16/mk650:default` with
+`-DRGB_MATRIX_WIRELESS_TIME=30000 -DRTC_ALARM_SECONDS=30`.) Rebuild from
+clean (`rm -rf .build/obj_yunzii_al65_default`) when the flags change, and
+do not publish such a build.
 
 Not covered anywhere without hardware: USB (enumeration, suspend / wakeup,
 VIA over raw HID), the RTC itself (alarm timing), the LED chain timing, the wireless module itself and the

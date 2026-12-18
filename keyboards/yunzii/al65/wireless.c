@@ -20,9 +20,8 @@
  *     for as long as the keyboard would stay awake (10 minutes since the
  *     last key)
  *
- * The battery level on Bluetooth is battery_monitor.c's. Not here yet
- * (stage 4 of the port, issue #13): the sleep modes and their time-outs
- * (the vendor firmware gave up connecting after 20 s, pairing after 60 s).
+ * The battery level on Bluetooth is battery_monitor.c's, the sleep modes
+ * and their time-outs sleep.c's.
  */
 
 #include "al65.h"
@@ -37,10 +36,7 @@
 #define LONG_PRESS_MS 3000
 #define CONNECTED_LED_MS 3000
 #define KEEPALIVE_MS 8000
-#define AWAKE_MS 600000 // vendor RGB_MATRIX_WIRELESS_TIME, until stage 4 sleeps
-#define KEEPALIVES (AWAKE_MS / KEEPALIVE_MS + 1)
-
-enum link_state { LINK_OFF, LINK_CONNECTING, LINK_PAIRING, LINK_CONNECTED };
+#define KEEPALIVES (AL65_IDLE_SLEEP_MS / KEEPALIVE_MS + 1) // until the first-level sleep
 
 static uint8_t         mode = AL65_MODE_NONE;
 static enum link_state link;
@@ -114,6 +110,11 @@ uint8_t al65_mode(void) {
     return mode;
 }
 
+/* After the second-level sleep: start over from the switch position */
+void al65_wireless_restart(void) {
+    mode = AL65_MODE_NONE;
+}
+
 /* ---- Link ---- */
 
 static uint32_t keepalive_timer;
@@ -142,6 +143,14 @@ static void keepalive_task(void) {
         keepalives++;
         module_keepalive();
     }
+}
+
+enum link_state al65_link(void) {
+    return link;
+}
+
+uint32_t al65_link_elapsed(void) {
+    return timer_elapsed32(link_since);
 }
 
 bool al65_host_reachable(void) {

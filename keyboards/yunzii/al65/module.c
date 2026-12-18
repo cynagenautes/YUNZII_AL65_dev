@@ -49,6 +49,8 @@
 #define STOP_SETTLE_MS 120 // wake-up bytes to stop
 #define REPORT_GAP_BT_MS 8
 #define REPORT_GAP_24G_MS 2
+#define WAKE_START_MS 10 // after the wake-up bytes, before a report: start once
+#define WAKE_REPORT_MS 5 // and then the report
 
 #define FRAME_SYNC 0x55
 #define NKRO_FRAME_BYTES 0x12 // report ID, mods, key bits 0x00-0x7F
@@ -72,6 +74,7 @@ static uint16_t   tx_pause_ms;   // and asked for this pause
 
 static uint8_t mode = MODULE_BT1;
 static bool    connected;
+static bool    wake_before_report;
 static uint8_t host_leds;
 static bool    host_suspended;
 
@@ -136,7 +139,19 @@ static void push_frame(const uint8_t *frame, uint8_t len, uint16_t delay_ms, boo
     tx_push(&e);
 }
 
+static void push_start(uint16_t delay_ms);
+
+/* As the vendor's smart_ble_wakeup(): wake-up bytes, start once */
+static void wake_if_needed(void) {
+    if (wake_before_report) {
+        wake_before_report = false;
+        push_wake_up(WAKE_START_MS);
+        push_start(WAKE_REPORT_MS);
+    }
+}
+
 static void push_report(const uint8_t *frame, uint8_t len) {
+    wake_if_needed();
     push_frame(frame, len, mode == MODULE_24G ? REPORT_GAP_24G_MS : REPORT_GAP_BT_MS, true);
 }
 
@@ -157,7 +172,8 @@ static uint8_t valid_mode(uint8_t m) {
 /* A new command: what was queued for the old link goes, and so does the
  * link until the module reports it again. */
 static void new_command(uint8_t new_mode) {
-    mode = new_mode;
+    mode               = new_mode;
+    wake_before_report = false;
     set_connected(false);
     drop_reports();
     host_suspended = false;
@@ -167,15 +183,19 @@ void module_init(void) {
     uart_init(MODULE_BAUD);
 }
 
-void module_start(uint8_t m) {
-    new_command(valid_mode(m));
+static void push_start(uint16_t delay_ms) {
     static const char name[] = "YUNZII AL65 BT";
     uint8_t           cmd[22] = {FRAME_SYNC, 20, 0x00, mode};
     memcpy(&cmd[4], name, sizeof(name) - 1);
     cmd[4 + sizeof(name) - 1] = '0' + mode;
+    push_frame(cmd, sizeof(cmd), delay_ms, false);
+}
+
+void module_start(uint8_t m) {
+    new_command(valid_mode(m));
     push_wake_up(POWER_ON_MS);
-    push_frame(cmd, sizeof(cmd), COMMAND_GAP_MS, false);
-    push_frame(cmd, sizeof(cmd), COMMAND_GAP_MS, false);
+    push_start(COMMAND_GAP_MS);
+    push_start(COMMAND_GAP_MS);
 }
 
 void module_pair(uint8_t m) {
@@ -195,6 +215,15 @@ void module_stop(void) {
 
 void module_keepalive(void) {
     tx_push(&(tx_entry_t){.zeros = KEEP_ALIVE_BYTES});
+}
+
+void module_wake_before_next_report(void) {
+    wake_before_report = true;
+}
+
+static void tx_drain(void);
+void        module_flush(void) {
+    tx_drain();
 }
 
 /* ---- Reports ---- */
@@ -252,6 +281,7 @@ void module_send_extra(uint8_t report_id, uint16_t usage) {
 void module_send_battery(uint8_t percent) {
     if (!connected) return;
     const uint8_t f[] = {FRAME_SYNC, 0x02, 0x09, percent};
+    wake_if_needed();
     push_frame(f, sizeof(f), COMMAND_GAP_MS, false);
 }
 
