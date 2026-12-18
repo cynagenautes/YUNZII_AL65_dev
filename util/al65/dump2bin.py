@@ -18,7 +18,7 @@ every byte is present and its CRC-32 matches what the keyboard computed.
 
 Usage, from the repository root:
 
-    qmk console > dump.log        # leave it for 30 s or so, then Ctrl-C
+    qmk console > dump.log        # leave it for a minute or so, then Ctrl-C
     uv run --no-project python util/al65/dump2bin.py dump.log
 
 Output (in --out, default the current directory):
@@ -139,13 +139,22 @@ def report_option_bytes(data):
           f"WRP0-3 {data[8]:02X} {data[10]:02X} {data[12]:02X} {data[14]:02X}")
 
 
+def read_log(path: pathlib.Path) -> str:
+    # Windows PowerShell 5.1 writes `>` redirections as UTF-16 with a BOM;
+    # anything else (PowerShell 7, cmd, MSYS, Notepad) is UTF-8 or ASCII.
+    raw = path.read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
+    return raw.decode("utf-8-sig", errors="replace")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("logs", nargs="+", type=pathlib.Path, help="console logs (any number)")
     ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("."), help="output folder")
     args = ap.parse_args()
 
-    texts = [p.read_text(encoding="utf-8", errors="replace") for p in args.logs]
+    texts = [read_log(p) for p in args.logs]
     chunks, regions, regs, bad, conflicts = parse(texts)
     good = sum(len(v) for v in chunks.values())
     print(f"{good} distinct data lines, {bad} with a bad checksum skipped")

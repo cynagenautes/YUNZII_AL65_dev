@@ -30,6 +30,9 @@ make smart_kb16/mk650:dump
 
    QMK Toolbox のコンソール出力をコピーしてファイルに保存したものでも使えます。
 
+   Windows では QMK MSYS のシェルで同じコマンドを使えます。PowerShell 5.1 の `>` は
+   UTF-16 で保存しますが、`dump2bin.py` はそのまま読めます。
+
 3. `.bin` に戻す (リポジトリのルートで実行)。
 
    ```bash
