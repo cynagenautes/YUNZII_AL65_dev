@@ -63,6 +63,25 @@ static void test_level_plugged_low_reading_is_full(void) {
     CHECK_EQ(battery_percent(500, false), 0);
 }
 
+/* Readings from the keyboard (issue #10, 2026-12-18): raw B1 and VREFINT
+ * while charging at 96 % and 100 %, then once the charger said full. */
+static void test_measured_charge_and_full(void) {
+    CHECK_EQ(battery_value(796, 341), 4117);
+    CHECK_EQ(battery_value(803, 341), 4153);
+    CHECK_EQ(battery_value(103, 341), 532);
+    CHECK_EQ(battery_value(102, 341), 527);
+
+    battery_charge_state_t s;
+    battery_charge_init(&s);
+    battery_charge_update(&s, true, 4117);
+    CHECK_EQ(s.state, BATTERY_CHARGING);
+    for (int i = 0; i < 100; i++) battery_charge_update(&s, true, 4153);
+    CHECK_EQ(s.state, BATTERY_CHARGING);
+    for (int i = 0; i < 100; i++) battery_charge_update(&s, true, 527);
+    CHECK_EQ(s.state, BATTERY_FULL);
+    CHECK_EQ(battery_percent(527, true), 100);
+}
+
 static void test_charge_status_debounce(void) {
     battery_charge_state_t s;
     battery_charge_init(&s);
@@ -131,6 +150,7 @@ int main(void) {
     RUN(test_level_is_monotonic_and_in_range);
     RUN(test_level_plugged_low_reading_is_full);
     RUN(test_charge_status_debounce);
+    RUN(test_measured_charge_and_full);
     RUN(test_level_moves_one_step_per_3_readings);
     return check_summary("battery_level");
 }

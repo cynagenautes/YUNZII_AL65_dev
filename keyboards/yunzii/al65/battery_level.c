@@ -16,7 +16,9 @@
 /* With USB power, the charger pulls B1 down when the charge is complete
  * (BAT_ADC/NSTDBY on the board, issue #10): a reading under this is
  * "full". The vendor firmware also tested readPin(B1), which reads 0 on an
- * analog pin, so only this counts. */
+ * analog pin, so only this counts. Measured on the keyboard: 4117-4153
+ * while charging near the end, 527-532 once full (B1 then reads 0 as a
+ * digital input too). */
 #define FULL_BELOW 900
 
 #define CHARGE_CHANGE_COUNT 50 // 100 ms ticks: 5 s
