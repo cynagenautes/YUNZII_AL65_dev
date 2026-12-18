@@ -1,7 +1,7 @@
 // Copyright 2026 cynagenautes
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include "quantum.h"
+#include "al65.h"
 
 /* Pins outside the matrix (from the vendor firmware, keyboards/smart_kb16) */
 #define AL65_USB_PULLUP_PIN A8 // high: D+ pull-up on, the PC sees the keyboard
@@ -30,6 +30,144 @@ void keyboard_pre_init_kb(void) {
     keyboard_pre_init_user();
 }
 
+/* Win Lock (keymap_config.no_gui, GU_TOGG) applies to the Windows half
+ * only, as in the vendor firmware: moving to the Mac half turns it off and
+ * remembers it, moving back turns it on again. Not saved: on the Mac half,
+ * the saved setting keeps Win Lock on until something else saves the
+ * keymap config. */
+static bool win_lock_on_win_half;
+
+static void win_lock_leave_win_half(void) {
+    if (keymap_config.no_gui) {
+        keymap_config.no_gui = false;
+        win_lock_on_win_half = true;
+    }
+}
+
+static void win_lock_enter_win_half(void) {
+    if (win_lock_on_win_half) {
+        keymap_config.no_gui = true;
+        win_lock_on_win_half = false;
+    }
+}
+
+static bool default_layer_is_mac(void) {
+    uint8_t layer = get_highest_layer(default_layer_state);
+    return layer == MAC_BASE || layer == MAC_FROW;
+}
+
+/* AL_MAC / AL_WIN: BASE <-> BASE and FROW <-> FROW, saved. */
+static void switch_half(bool to_mac) {
+    switch (get_highest_layer(default_layer_state)) {
+        case WIN_BASE:
+            if (to_mac) set_single_persistent_default_layer(MAC_BASE);
+            break;
+        case WIN_FROW:
+            if (to_mac) set_single_persistent_default_layer(MAC_FROW);
+            break;
+        case MAC_BASE:
+            if (!to_mac) set_single_persistent_default_layer(WIN_BASE);
+            break;
+        case MAC_FROW:
+            if (!to_mac) set_single_persistent_default_layer(WIN_FROW);
+            break;
+    }
+    if (to_mac) {
+        win_lock_leave_win_half();
+    } else {
+        win_lock_enter_win_half();
+    }
+}
+
+/* AL_RST: held this long, all settings go back to the defaults. */
+#define AL65_RESET_HOLD_MS 3000
+static bool     reset_held;
+static uint32_t reset_pressed_at;
+
+void housekeeping_task_kb(void) {
+    if (reset_held && timer_elapsed32(reset_pressed_at) >= AL65_RESET_HOLD_MS) {
+        reset_held = false;
+        eeconfig_init();
+        soft_reset_keyboard();
+    }
+    housekeeping_task_user();
+}
+
+#ifdef AL65_WL_STRESS
+/* Test build only (util/al65/TESTING.md, issue #19): AL_BATT rewrites the
+ * user word of the settings WL_STRESS_WRITES times, so that the write log of
+ * the settings storage fills up several times and is consolidated (the
+ * storage erased and written back), then types "wl ok". The other settings
+ * and the VIA keymap must survive that, and a power cycle after it. */
+#    define WL_STRESS_WRITES 3000
+static void wl_stress(void) {
+    for (uint16_t i = 0; i < WL_STRESS_WRITES; i++) {
+        eeconfig_update_user((i & 1) ? 0x55AA55AAUL : 0xAA55AA55UL);
+    }
+    eeconfig_update_user(0);
+    SEND_STRING("wl ok");
+}
+#endif
+
+/* A keyboard keycode that stands for a standard one: held as that one. */
+static bool press_as(uint16_t keycode, keyrecord_t *record) {
+    if (record->event.pressed) {
+        register_code16(keycode);
+    } else {
+        unregister_code16(keycode);
+    }
+    return false;
+}
+
+bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
+    if (!process_record_user(keycode, record)) {
+        return false;
+    }
+    switch (keycode) {
+        case AL_MCTL:
+            return press_as(KC_MCTL, record);
+        case AL_LPAD:
+            return press_as(KC_LPAD, record);
+        case AL_LOPT:
+            return press_as(KC_LALT, record);
+        /* Registered directly, these bypass Win Lock (it filters keycodes
+         * on their way through the keymap): the vendor's Mac keys did. */
+        case AL_LCMD:
+            return press_as(KC_LGUI, record);
+        case AL_RCMD:
+            return press_as(KC_RGUI, record);
+        case AL_MAC:
+        case AL_WIN:
+            if (record->event.pressed) {
+                switch_half(keycode == AL_MAC);
+            }
+            return false;
+        case AL_WLCK:
+            if (record->event.pressed) {
+                keymap_config.no_gui = !keymap_config.no_gui;
+                eeconfig_update_keymap(&keymap_config);
+            }
+            return false;
+        case AL_RST:
+            reset_held = record->event.pressed;
+            if (reset_held) {
+                reset_pressed_at = timer_read32();
+            }
+            return false;
+        case AL_BATT:
+#ifdef AL65_WL_STRESS
+            if (record->event.pressed) {
+                wl_stress();
+            }
+#endif
+            return false; // stage 4
+        case AL_24G ... AL_BT3:
+        case AL_UGMD ... AL_WHTE:
+            return false; // stages 2 and 3
+    }
+    return true;
+}
+
 void keyboard_post_init_kb(void) {
     /* Columns use PA14 (SWCLK), PA15 and PB3: release both SWD and JTAG
      * (the board file only releases JTAG). No debugger can attach after
@@ -42,6 +180,10 @@ void keyboard_post_init_kb(void) {
      * test: the keys of column 8 were dead), why is not known. */
     AFIO->MAPR = (AFIO->MAPR & ~AFIO_MAPR_SWJ_CFG_Msk);
     AFIO->MAPR |= AFIO_MAPR_SWJ_CFG_DISABLE;
+
+    if (default_layer_is_mac()) {
+        win_lock_leave_win_half();
+    }
 
     keyboard_post_init_user();
 }

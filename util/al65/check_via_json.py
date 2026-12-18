@@ -1,8 +1,10 @@
 """Check the AL65 VIA definition against a firmware build.
 
 VIA definitions are written by hand, so nothing keeps them in step with the
-firmware. This compares keyboards/smart_kb16/mk650/al65_via.json with what a
-build of smart_kb16/mk650:default actually contains, and fails on any mismatch:
+firmware. This compares keyboards/<keyboard>/al65_via.json with what a build
+of <keyboard>:default actually contains, and fails on any mismatch. The
+keyboard is the port, yunzii/al65, or the vendor firmware, smart_kb16/mk650
+(--keyboard).
 
   - the file is ASCII: VIA's Design tab reads it byte by byte, so other
     characters must be \\uXXXX escapes or they show as mojibake
@@ -10,14 +12,15 @@ build of smart_kb16/mk650:default actually contains, and fails on any mismatch:
   - layout: every matrix position of the LAYOUT in info.json, once
   - customKeycodes: the custom_keycodes enum compiled into the ELF (count,
     QK_KB_0 start, order through KEYCODE_SHORT_NAMES below)
-  - Lighting menus: the RGBLIGHT_EFFECT_MODE and rgb_matrix_effects enums
-    compiled into the ELF (one dropdown option per mode, labels must name the
-    effect: the dropdown index is the mode number the firmware receives)
+  - Lighting menus, when the VIA JSON has them: the RGBLIGHT_EFFECT_MODE and
+    rgb_matrix_effects enums compiled into the ELF (one dropdown option per
+    mode, labels must name the effect: the dropdown index is the mode number
+    the firmware receives)
 
 The enums come from the ELF's DWARF (readelf --debug-dump=info), so effects
 switched on or off in info.json or config.h are seen exactly as built.
 
-Usage (after `make smart_kb16/mk650:default`), from the repository root:
+Usage (after `make yunzii/al65:default`), from the repository root:
 
     uv run --no-project python util/al65/check_via_json.py
 
@@ -33,12 +36,29 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGET = "smart_kb16_mk650_default"
-
-# custom_keycodes enumerator (mk650.h) -> shortName in the VIA JSON. A new
-# keycode goes at the end of the enum, of the JSON and of this table: VIA and
-# the keymaps stored on keyboards address custom keycodes by their position.
+# custom_keycodes enumerator (al65.h, or mk650.h of the vendor firmware) ->
+# shortName in the VIA JSON. A new keycode goes at the end of the enum, of the
+# JSON and of this table: VIA and the keymaps stored on keyboards address
+# custom keycodes by their position.
 KEYCODE_SHORT_NAMES = {
+    "AL_24G": "2.4G",
+    "AL_BT1": "BLE1",
+    "AL_BT2": "BLE2",
+    "AL_BT3": "BLE3",
+    "AL_MCTL": "Mctl",
+    "AL_LPAD": "Lpad",
+    "AL_LOPT": "Lopt",
+    "AL_LCMD": "Lcmd",
+    "AL_RCMD": "Rcmd",
+    "AL_MAC": "Mac",
+    "AL_WIN": "Win",
+    "AL_WLCK": "Win Lock",
+    "AL_RST": "Reset",
+    "AL_BATT": "Batt",
+    "AL_UGMD": "Mode",
+    "AL_UGVU": "Brightness+",
+    "AL_UGVD": "Brightness-",
+    "AL_WHTE": "Rgb White",
     "KC_24G": "2.4G",
     "KC_BLE1": "BLE1",
     "KC_BLE2": "BLE2",
@@ -189,16 +209,24 @@ def expected_rgblight(enum):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--json", type=Path, default=ROOT / "keyboards/smart_kb16/mk650/al65_via.json")
-    parser.add_argument("--elf", type=Path, default=ROOT / f".build/{TARGET}.elf")
-    parser.add_argument("--info-config", type=Path, default=ROOT / f".build/obj_{TARGET}/src/info_config.h")
-    parser.add_argument("--info-json", type=Path, default=ROOT / "keyboards/smart_kb16/mk650/info.json")
+    parser.add_argument("--keyboard", default="yunzii/al65", help="keyboard folder, built with the default keymap")
+    parser.add_argument("--json", type=Path, help="default: keyboards/<keyboard>/al65_via.json")
+    parser.add_argument("--elf", type=Path, help="default: .build/<keyboard>_default.elf")
+    parser.add_argument("--info-config", type=Path, help="default: the info_config.h of that build")
+    parser.add_argument("--info-json", type=Path, help="default: keyboards/<keyboard>/keyboard.json, or info.json")
     args = parser.parse_args()
+    kb_dir = ROOT / "keyboards" / args.keyboard
+    target = args.keyboard.replace("/", "_") + "_default"
+    args.json = args.json or kb_dir / "al65_via.json"
+    args.elf = args.elf or ROOT / f".build/{target}.elf"
+    args.info_config = args.info_config or ROOT / f".build/obj_{target}/src/info_config.h"
+    args.info_json = args.info_json or next((kb_dir / n for n in ("keyboard.json", "info.json") if (kb_dir / n).exists()), kb_dir / "keyboard.json")
 
     via = json.loads(args.json.read_text(encoding="utf-8"))
     info = json.loads(args.info_json.read_text(encoding="utf-8"))
     config = defines(args.info_config)
-    enums = dwarf_enums(args.elf, {"custom_keycodes", "RGBLIGHT_EFFECT_MODE", "rgb_matrix_effects"})
+    lighting = any(m.get("label") == "Lighting" for m in via.get("menus", []))
+    enums = dwarf_enums(args.elf, {"custom_keycodes"} | ({"RGBLIGHT_EFFECT_MODE", "rgb_matrix_effects"} if lighting else set()))
     errors = []
 
     def check(ok, message):
@@ -237,22 +265,25 @@ def main():
     errors += list_diff("customKeycodes shortName", have, want)
 
     # Lighting effects: dropdown index == mode number in the firmware
-    menus = via["menus"]
-    underglow = effect_options(find_menu(menus, ("Lighting", "Underglow")), "id_qmk_rgblight_effect")
-    want = expected_rgblight(enums["RGBLIGHT_EFFECT_MODE"])
-    errors += list_diff("Underglow effect", underglow, want, norm)
+    underglow = backlight = []
+    if lighting:
+        menus = via["menus"]
+        underglow = effect_options(find_menu(menus, ("Lighting", "Underglow")), "id_qmk_rgblight_effect")
+        want = expected_rgblight(enums["RGBLIGHT_EFFECT_MODE"])
+        errors += list_diff("Underglow effect", underglow, want, norm)
 
-    backlight = effect_options(find_menu(menus, ("Lighting", "Backlight")), "id_qmk_rgb_matrix_effect")
-    matrix = [n for n, _ in sorted(enums["rgb_matrix_effects"], key=lambda e: e[1]) if n != "RGB_MATRIX_EFFECT_MAX"]
-    want = [LABEL_ALIASES.get(n, n[len("RGB_MATRIX_") :]) for n in matrix]
-    errors += list_diff("Backlight effect", backlight, want, norm)
+        backlight = effect_options(find_menu(menus, ("Lighting", "Backlight")), "id_qmk_rgb_matrix_effect")
+        matrix = [n for n, _ in sorted(enums["rgb_matrix_effects"], key=lambda e: e[1]) if n != "RGB_MATRIX_EFFECT_MAX"]
+        want = [LABEL_ALIASES.get(n, n[len("RGB_MATRIX_") :]) for n in matrix]
+        errors += list_diff("Backlight effect", backlight, want, norm)
 
     if errors:
         print(f"{args.json.relative_to(ROOT) if args.json.is_relative_to(ROOT) else args.json} does not match the firmware:", file=sys.stderr)
         for e in errors:
             print(f"  - {e}", file=sys.stderr)
         sys.exit(1)
-    print(f"OK: {len(via_keys)} keys, {len(have)} custom keycodes, {len(underglow)} underglow and {len(backlight)} backlight effects match the firmware")
+    lights = f", {len(underglow)} underglow and {len(backlight)} backlight effects" if lighting else ", no lighting menus"
+    print(f"OK: {len(via_keys)} keys, {len(have)} custom keycodes{lights} match the firmware")
 
 
 if __name__ == "__main__":

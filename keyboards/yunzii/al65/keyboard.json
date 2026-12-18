@@ -16,6 +16,9 @@
             "nkro": true
         }
     },
+    "dynamic_keymap": {
+        "layer_count": 8
+    },
     "debounce": 6,
     "diode_direction": "ROW2COL",
     "matrix_pins": {

@@ -12,7 +12,7 @@ on this QMK; build it from `master` before the port lands.
 
 | Layer | Command | Checks | Time |
 |---|---|---|---|
-| Build + VIA | `make yunzii/al65:default SKIP_GIT=yes` then, once the port has VIA (stage 1), `uv run --no-project python util/al65/check_via_json.py` | builds with no warnings; the VIA JSON matches the build | 15 s |
+| Build + VIA | `make yunzii/al65:default SKIP_GIT=yes` then `uv run --no-project python util/al65/check_via_json.py` | builds with no warnings; the VIA JSON (`keyboards/yunzii/al65/al65_via.json`) matches the build | 15 s |
 | Vendor code host tests | `make -C util/al65/host_tests` | `keyboards/smart_kb16/smart_ble.c` (UART protocol to the wireless module) and `mk650/battery.c`, compiled unchanged against stubs | 5 s |
 | QMK unit tests | `make test:all SKIP_GIT=yes -j$(nproc)` | QMK's googletest suites (tap-hold, combos, ...) on this tree's `quantum/` | 2.5 min |
 | Renode | `RENODE=/path/to/renode util/al65/renode/run.sh [elf]` | the real ELF booted on an emulated STM32F103: the keyboard reports, and what reaches the wireless module on USART1 | 3 min |
@@ -107,6 +107,21 @@ from `run.sh`). None at the moment.
 In the emulator any interrupt ends `WFI`, also in STOP mode, where the real
 MCU only wakes on EXTI lines: do not send module bytes to a sleeping keyboard
 in a scenario and take the result for a wake-up by key.
+
+## Settings storage test on the keyboard (issue #19)
+
+The settings live in the MCU flash (wear leveling): writes go to a log,
+and when the log is full the storage is erased and written back
+(consolidation). A test build of the port makes that happen on demand:
+
+    make yunzii/al65:default SKIP_GIT=yes EXTRAFLAGS=-DAL65_WL_STRESS
+
+Fn + right Ctrl (`AL_BATT`, which does nothing else before stage 4) then
+rewrites one setting 3000 times, which fills the log several times over,
+and types `wl ok` when done. A change made in VIA before, and Win Lock,
+must still be there afterwards and after unplugging. Rebuild from clean
+(`rm -rf .build/obj_yunzii_al65_default`) when the flags change, and do not
+publish such a build.
 
 ## Sleep tests on the keyboard without the wait
 
