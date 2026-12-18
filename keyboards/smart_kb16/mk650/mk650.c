@@ -43,11 +43,9 @@ extern enum kb_mode_t kb_mode;
 extern bool           wireless_connected;           /*连接标志位*/
 extern bool           suspend;                      /*2.4G休眠标志位*/
 extern bool           first_sleep_flag;             /*进入一级休眠标志位*/
-extern bool           interrupt_source_flag;        /*按键中断来源标志位*/
 extern bool           rgb_matrix_off_flag;          /*关闭矩阵灯标志位*/
 extern bool           rgblight_off_flag;
 extern bool           keyboard_no_idle_flag;        /*按键休眠不分连接以解决切模式异常*/
-extern bool           rtc_interrupt_source_flag;    /*rtc中断源*/
 extern uint32_t       last_wireless_mode;           /*用来记忆之前的无线模式*/
 extern uint32_t       wireless_no_operation_time;   /*无线模式无操作计时*/
 extern uint32_t       first_sleep_time;             /*发送心跳包计时*/
@@ -320,6 +318,17 @@ void ble_send_battery(void) {
     }
 }
 
+/* A key edge ended STOP mode: set from the EXTI interrupt of the matrix input
+ * lines (PAL callback, PAL_USE_CALLBACKS in halconf.h), cleared by
+ * key_debounce(). The other wake-up sources (PLUG_IN, the mode switch, USB,
+ * the RTC alarm) leave it alone. */
+static volatile bool interrupt_source_flag = false; /*按键中断来源标志位*/
+
+static void key_wakeup_cb(void *arg) {
+    (void)arg;
+    interrupt_source_flag = true;
+}
+
 /*休眠时需要设置键盘的row和col脚*/
 void set_row_and_col_when_sleep(void) {
 #if (DIODE_DIRECTION == ROW2COL)
@@ -340,6 +349,7 @@ void set_row_and_col_when_sleep(void) {
         pin = row_pins[x];
         if (pin != NO_PIN) {
             gpio_set_pin_input_high(pin);
+            palSetLineCallback(pin, key_wakeup_cb, NULL);
             palEnableLineEvent(pin, PAL_EVENT_MODE_BOTH_EDGES);
         }
     }
@@ -362,6 +372,7 @@ void set_row_and_col_when_sleep(void) {
         pin_t pin;
         pin = col_pins[x];
         gpio_set_pin_inputHigh(pin);
+        palSetLineCallback(pin, key_wakeup_cb, NULL);
         palEnableLineEvent(pin, PAL_EVENT_MODE_BOTH_EDGES);
     }
 #endif
@@ -552,9 +563,9 @@ void usb_suspend_power_down(void) {
     SCB->SCR |= SCB_SCR_SLEEPDEEP_Msk;
     __WFI();
     SCB->SCR &= ~SCB_SCR_SLEEPDEEP_Msk;
-    /* Set only by the row EXTI lines (INTERRUPT_TRIGGER_0-4 in config.h):
-     * a key woke us, not the host resuming the bus. key_debounce() clears it,
-     * and returns only once a key is really down. */
+    /* Set only by the row EXTI lines (key_wakeup_cb): a key woke us, not the
+     * host resuming the bus. key_debounce() clears it, and returns only once
+     * a key is really down. */
     bool woke_by_key = interrupt_source_flag;
     key_debounce();
     SCB->SCR   &= ~SCB_SCR_SLEEPDEEP_Msk;

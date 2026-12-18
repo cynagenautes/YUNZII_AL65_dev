@@ -18,3 +18,7 @@ void    rtc_prescaler_set(void);
 void    config_time_alarm(void);
 void    exti_stop_config(void);
 uint8_t Rtc_Config_Api(void);
+
+/* Set by the RTC alarm interrupt (rtc.c): the alarm, not a key, ended the
+ * first-level sleep. Cleared by sleep_mode(). */
+extern volatile bool rtc_interrupt_source_flag; /*rtc中断源*/
