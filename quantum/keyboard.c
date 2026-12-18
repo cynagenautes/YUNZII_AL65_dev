@@ -32,7 +32,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "sendchar.h"
 #include "eeconfig.h"
 #include "action_layer.h"
-#include "smart_ble.h"
+#ifdef KEYBOARD_smart_kb16
+#    include "smart_ble.h" // YUNZII AL65 vendor change: wireless module update hook
+#endif
 #ifdef BOOTMAGIC_ENABLE
 #    include "bootmagic.h"
 #endif
