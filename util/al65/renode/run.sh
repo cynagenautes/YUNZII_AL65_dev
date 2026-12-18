@@ -17,6 +17,10 @@
 #         pressing / releasing A sends a keyboard report with A, then an
 #         empty one (the reports the firmware hands to the host driver; USB
 #         itself is not modelled). The wireless module is not checked.
+#   leds  the port only (its WS2812 driver): after boot, the frame sent to
+#         the LED chain has key and underglow LEDs lit by the default
+#         effects, its last five LEDs copy underglow LEDs 27, 26, 25, 24, 24
+#         (the vendor's mapping), and the LED power (A7) is on
 #
 # The expected output is what the vendor firmware (keyboards/smart_kb16) does.
 # The port to current QMK (keyboards/yunzii/al65, issue #13) is checked
@@ -138,6 +142,36 @@ report_hook() { # $1 tag, $2 symbol, $3 first byte logged, $4 bytes logged
 }
 report_hooks="$(report_hook kbd host_keyboard_send 0 8; report_hook nkro host_nkro_send 1 17)"
 
+# The LED frame (port only): on each ws2812_flush, A7 (GPIOA_ODR bit 7, LED
+# power) and the colour array, logged as "FRAME <A7> <hex>".
+frame_hook() {
+    local flush leds size
+    flush=$("$NM" "$ELF" | awk '$3 == "ws2812_flush" {print $1}')
+    read -r leds size < <("$NM" -S "$ELF" | awk '$4 == "ws2812_leds" {print $1, $2}')
+    [ -n "$flush" ] && [ -n "$leds" ] || return 0
+    echo "cpu AddHook 0x$flush \"self.Log(LogLevel.Error, 'FRAME %d ' % ((self.Bus.ReadDoubleWord(0x4001080C) >> 7) & 1) + ''.join('%02x' % self.Bus.ReadByte(0x$leds + i) for i in range(0x$size)))\""
+}
+report_hooks+=$'\n'"$(frame_hook)"
+
+# leds: the last frame logged. 153 LEDs of 3 bytes: keys 0-67, underglow 68-152.
+leds_check() { # $1 log; prints what is wrong, nothing if all is well
+    grep -o 'FRAME .*' "$1" | tail -1 | awk '
+        { pwr = $2; hex = $3 }
+        END {
+            if (hex == "") { print "no LED frame sent"; exit }
+            n = length(hex) / 6
+            if (n != 153) { print "frame of " n " LEDs, not 153"; exit }
+            for (i = 0; i < n; i++) led[i] = substr(hex, i * 6 + 1, 6)
+            for (i = 0; i < 68; i++) if (led[i] != "000000") keys++
+            for (i = 68; i < 148; i++) if (led[i] != "000000") under++
+            if (!keys) print "no key LED lit"
+            if (!under) print "no underglow LED lit"
+            split("27 26 25 24 24", tail, " ")
+            for (j = 1; j <= 5; j++) if (led[147 + j] != led[68 + tail[j]]) print "LED " 147 + j " is not a copy of underglow LED " tail[j]
+            if (pwr != 1) print "LED power (A7) off"
+        }'
+}
+
 hex() { od -An -tx1 -v "$1" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//'; }
 zeros() { local s=""; for ((i = 0; i < $1; i++)); do s+="00 "; done; echo -n "$s"; }
 # start command (smart_ble.c): 55 len=20 cmd=00 mode "YUNZII AL65 BT<mode>" 00 00 00
@@ -188,6 +222,9 @@ run() {
     if grep -q "FAULT\|There was an error\|Out of memory" "$WORK/$name.log"; then
         echo "FAIL $name: $(grep -m1 -o 'FAULT.*\|There was an error.*\|Out of memory' "$WORK/$name.log")"
         fail=1
+    elif [ -n "${leds:-}" ] && [ -n "$(leds_check "$WORK/$name.log")" ]; then
+        echo "FAIL $name: LED frame: $(leds_check "$WORK/$name.log" | paste -sd';' | sed 's/;/; /g')"
+        fail=1
     elif [ -n "${reports+x}" ] && [ "$got_reports" != "$exp_reports" ]; then
         echo "FAIL $name: keyboard reports differ"
         echo "  got:      $got_reports"
@@ -212,6 +249,8 @@ nkro_none="55 12 06 00 $(zeros 16)"
 
 # USB position: boot, then A pressed and released. NKRO is on in fresh
 # settings: modifiers, then the key bits (A = usage 4: 0x10 in the first).
+leds=1 run leds 'emulation RunFor "1"' - true true
+
 reports="nkro 00 10 $(zeros 15) | nkro 00 $(zeros 16)" run boot '
 emulation RunFor "1.5"
 sysbus.gpioPortA.keyA Press

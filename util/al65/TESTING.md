@@ -75,7 +75,11 @@ firmware sends them):
 - `boot`: USB switch position: no fault while booting, and pressing and
   releasing A hands the host driver a keyboard report with A, then an empty
   one (hooks on `host_keyboard_send` / `host_nkro_send` log their argument;
-  USB itself is not there). Does not look at the wireless module- `bt`: BT switch position: 60 wake-up bytes and the "YUNZII AL65 BT1" start
+  USB itself is not there). Does not look at the wireless module
+- `leds` (the port only, it hooks its WS2812 driver): a second after boot,
+  the last frame sent to the LED chain has key and underglow LEDs lit by the
+  default effects, LEDs 148-152 copy underglow LEDs 27, 26, 25, 24, 24 (the
+  vendor's mapping of the end of the strip) and the LED power (A7) is on- `bt`: BT switch position: 60 wake-up bytes and the "YUNZII AL65 BT1" start
   command twice; after the module reports "connected", the battery frame
   (`55 02 09 4C`), then an NKRO frame with A pressed and one with nothing
 - `24g`: 2.4G switch position: start command for mode 4

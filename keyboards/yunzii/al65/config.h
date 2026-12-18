@@ -10,3 +10,25 @@
  * the keyboard (see issue #19). */
 #define WEAR_LEVELING_LOGICAL_SIZE 4096
 #define WEAR_LEVELING_BACKING_SIZE (WEAR_LEVELING_LOGICAL_SIZE * 2)
+
+/* LEDs: one WS2812 chain on B8, driven by TIM4 channel 3 PWM with DMA1
+ * channel 7 (TIM4_UP): the 68 key LEDs (RGB Matrix), then the 85 under the
+ * case (rgblight). lighting.c puts the two into one frame. */
+#define WS2812_LED_COUNT 153
+#define WS2812_PWM_DRIVER PWMD4
+#define WS2812_PWM_CHANNEL 3
+#define WS2812_PWM_DMA_STREAM STM32_DMA1_STREAM7
+#define WS2812_PWM_DMA_CHANNEL 7
+/* The bit timing of the vendor firmware: 1.25 us per bit, a 0 high for
+ * 250 ns, a 1 high for 850 ns (its edits to ws2812_pwm.c, 350 / 800 ns
+ * upstream then). */
+#define WS2812_TIMING 1250
+#define WS2812_T0H 250
+#define WS2812_T1H 850
+
+/* As the vendor firmware: rainbow swirl, its sixth speed */
+#define RGBLIGHT_DEFAULT_MODE (RGBLIGHT_MODE_RAINBOW_SWIRL + 5)
+
+/* For the reactive and the heatmap / digital rain effects */
+#define RGB_MATRIX_KEYPRESSES
+#define RGB_MATRIX_FRAMEBUFFER_EFFECTS

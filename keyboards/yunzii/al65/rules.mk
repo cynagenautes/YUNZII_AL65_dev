@@ -4,3 +4,9 @@ MCU_LDSCRIPT = STM32F103xB
 # Debug info in the ELF (the .bin is the same): util/al65/check_via_json.py
 # reads the keycode numbers from it, and a debugger can use it.
 DEBUG_ENABLE = yes
+
+# LEDs: RGB Matrix (keys) and rgblight (underglow) with custom drivers that
+# lighting.c composes into one WS2812 frame
+SRC += lighting.c
+WS2812_DRIVER_REQUIRED = yes
+RGB_MATRIX_CUSTOM_KB = yes

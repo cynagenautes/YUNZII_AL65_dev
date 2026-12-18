@@ -85,6 +85,7 @@ LABEL_ALIASES = {
     "RGB_MATRIX_NONE": "All Off",
     "RGBLIGHT_MODE_zero": "All Off",
     "RGBLIGHT_MODE_STATIC_LIGHT": "Solid Color",
+    "RGB_MATRIX_CUSTOM_AL65_BAND_VAL": "Band Val",  # yunzii/al65: the vendor's BAND_VAL
 }
 
 

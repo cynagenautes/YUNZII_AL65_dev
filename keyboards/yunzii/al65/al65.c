@@ -79,17 +79,35 @@ static void switch_half(bool to_mac) {
     }
 }
 
-/* AL_RST: held this long, all settings go back to the defaults. */
+/* AL_RST: held this long, the key LEDs flash three times (dark 600 ms, lit
+ * 400 ms, as the vendor firmware), then all settings go back to the
+ * defaults and the keyboard restarts. */
 #define AL65_RESET_HOLD_MS 3000
-static bool     reset_held;
-static uint32_t reset_pressed_at;
+#define AL65_RESET_FLASHES 3
+#define AL65_RESET_FLASH_MS 1000
+#define AL65_RESET_FLASH_DARK_MS 600
+static bool     reset_held, reset_flashing;
+static uint32_t reset_timer;
+
+static void reset_task(void) {
+    if (reset_held && timer_elapsed32(reset_timer) >= AL65_RESET_HOLD_MS) {
+        reset_held     = false;
+        reset_flashing = true;
+        reset_timer    = timer_read32();
+    }
+    if (reset_flashing) {
+        uint32_t t = timer_elapsed32(reset_timer);
+        if (t >= AL65_RESET_FLASHES * AL65_RESET_FLASH_MS) {
+            eeconfig_init();
+            soft_reset_keyboard();
+        }
+        al65_led_reset_flash = t % AL65_RESET_FLASH_MS < AL65_RESET_FLASH_DARK_MS ? AL65_RESET_FLASH_DARK : AL65_RESET_FLASH_LIT;
+    }
+}
 
 void housekeeping_task_kb(void) {
-    if (reset_held && timer_elapsed32(reset_pressed_at) >= AL65_RESET_HOLD_MS) {
-        reset_held = false;
-        eeconfig_init();
-        soft_reset_keyboard();
-    }
+    reset_task();
+    al65_lighting_task();
     housekeeping_task_user();
 }
 
@@ -149,10 +167,39 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
             }
             return false;
         case AL_RST:
-            reset_held = record->event.pressed;
-            if (reset_held) {
-                reset_pressed_at = timer_read32();
+            if (!reset_flashing) {
+                reset_held = record->event.pressed;
+                if (reset_held) {
+                    reset_timer = timer_read32();
+                }
             }
+            return false;
+        case RM_TOGG:
+            if (record->event.pressed) {
+                return al65_lighting_toggle();
+            }
+            return false;
+        case AL_UGMD:
+            if (record->event.pressed) {
+                if (get_mods() & MOD_MASK_SHIFT) {
+                    rgblight_step_reverse();
+                } else {
+                    rgblight_step();
+                }
+            }
+            return false;
+        case AL_UGVU:
+            if (record->event.pressed) {
+                rgblight_increase_val();
+            }
+            return false;
+        case AL_UGVD:
+            if (record->event.pressed) {
+                rgblight_decrease_val();
+            }
+            return false;
+        case AL_WHTE:
+            al65_led_white = record->event.pressed;
             return false;
         case AL_BATT:
 #ifdef AL65_WL_STRESS
@@ -162,8 +209,7 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
 #endif
             return false; // stage 4
         case AL_24G ... AL_BT3:
-        case AL_UGMD ... AL_WHTE:
-            return false; // stages 2 and 3
+            return false; // stage 3
     }
     return true;
 }

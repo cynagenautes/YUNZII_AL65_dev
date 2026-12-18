@@ -40,8 +40,19 @@ enum custom_keycodes {
     AL_WLCK,          // Win Lock, as GU_TOGG
     AL_RST,           // held for 3 s: all settings back to the defaults
     AL_BATT,          // battery level on the LEDs (stage 4)
-    AL_UGMD,          // underglow: next mode (stage 2)
-    AL_UGVU,          // underglow: brighter (stage 2)
-    AL_UGVD,          // underglow: dimmer (stage 2)
-    AL_WHTE,          // all LEDs white while held (stage 2)
+    AL_UGMD,          // underglow: next mode (Shift: previous)
+    AL_UGVU,          // underglow: brighter
+    AL_UGVD,          // underglow: dimmer
+    AL_WHTE,          // all LEDs white while held
 };
+
+/* lighting.c */
+enum al65_reset_flash {
+    AL65_RESET_FLASH_NONE,
+    AL65_RESET_FLASH_DARK, // flashing before a settings reset: dark phase
+    AL65_RESET_FLASH_LIT,  // and lit phase
+};
+extern bool    al65_led_white;       // AL_WHTE held: all LEDs white
+extern uint8_t al65_led_reset_flash; // enum al65_reset_flash
+void           al65_lighting_task(void);
+bool           al65_lighting_toggle(void);
