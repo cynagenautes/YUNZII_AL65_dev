@@ -259,7 +259,7 @@ jobs:
           cd dist
           date=$(date -u +%Y-%m-%d)
           {
-            echo "Rolling build of the latest \`master\`, replaced on every firmware change. **Untested on hardware.**"
+            echo "Rolling build of the latest \`master\`, replaced on every firmware change."
             echo
             echo "Built from \`${GITHUB_SHA::7}\` on $date (UTC) by GitHub Actions:"
             echo "\`make $KEYBOARD:$KEYMAP SKIP_GIT=yes\`, $ARM_TOOLCHAIN."
