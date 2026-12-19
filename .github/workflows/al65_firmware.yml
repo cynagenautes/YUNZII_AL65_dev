@@ -1,12 +1,15 @@
-# YUNZII AL65 firmware build: `make smart_kb16/mk650:default` with ARM GNU
+# YUNZII AL65 firmware build: `make $KEYBOARD:default` with ARM GNU
 # Toolchain 12.3.rel1 (the GCC whose output is closest to the official V0104
 # binary), the same .bin that QMK Toolbox flashes through the stm32duino
 # bootloader, and the VIA definition checked against that build.
 #
+# KEYBOARD is the port to current QMK (keyboards/yunzii/al65, issue #13),
+# built in stages. The vendor firmware (keyboards/smart_kb16) stays in the
+# tree as the reference for the port but no longer builds on this QMK.
+#
 #   - push to any branch touching the firmware: build, check the VIA JSON
-#     (keyboards/smart_kb16/mk650/al65_via.json) against the built ELF with
-#     util/al65/check_via_json.py, files as a workflow artifact (Actions run
-#     page, kept 14 days)
+#     against the built ELF with util/al65/check_via_json.py (once the port
+#     has VIA), files as a workflow artifact (Actions run page, kept 14 days)
 #   - push to master: also replace the rolling prerelease "nightly" (tag moved
 #     to the built commit), so the firmware of the latest master always stays
 #     downloadable from the Releases page
@@ -25,6 +28,7 @@ on:
   push:
     branches: ["**"]
     paths:
+      - "keyboards/yunzii/**"
       - "keyboards/smart_kb16/**"
       - "quantum/**"
       - "tmk_core/**"
@@ -52,8 +56,11 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 env:
-  KEYBOARD: smart_kb16/mk650
+  KEYBOARD: yunzii/al65
   KEYMAP: default
+  # Renode scenarios to run (util/al65/renode/run.sh). Empty: all, which the
+  # port passes since stage 4 (it grew with the stages, issue #13).
+  RENODE_SCENARIOS: ""
   ARM_TOOLCHAIN: arm-gnu-toolchain-12.3.rel1-x86_64-arm-none-eabi
   ARM_TOOLCHAIN_URL: https://developer.arm.com/-/media/Files/downloads/gnu/12.3.rel1/binrel/arm-gnu-toolchain-12.3.rel1-x86_64-arm-none-eabi.tar.xz
   ARM_TOOLCHAIN_SHA256: 12a2815644318ebcceaf84beabb665d0924b6e79e21048452c5331a56332b309
@@ -121,25 +128,35 @@ jobs:
 
       # The hand-written VIA definition must still describe this build: USB
       # IDs, matrix, custom keycodes and lighting effects (see the script).
+      # The port gets VIA in stage 1.
       - name: VIA JSON matches the firmware
-        run: uv run --no-project python util/al65/check_via_json.py
+        run: |
+          if [ ! -f "keyboards/$KEYBOARD/al65_via.json" ]; then
+            echo "no VIA definition in keyboards/$KEYBOARD yet: skipped"
+            exit 0
+          fi
+          uv run --no-project python util/al65/check_via_json.py
 
       - name: Collect files
         run: |
           base=$(echo "${KEYBOARD}_${KEYMAP}" | tr / _)
           mkdir -p dist
-          cp "$base.bin"            dist/yunzii_al65_via.bin
-          cp ".build/$base.elf"     dist/yunzii_al65_via.elf
-          cp ".build/$base.map"     dist/yunzii_al65_via.map
-          cp keyboards/smart_kb16/mk650/al65_via.json dist/al65_via.json
-          dfu-suffix --check dist/yunzii_al65_via.bin
-          cd dist && sha256sum yunzii_al65_via.bin al65_via.json | tee SHA256SUMS
+          cp "$base.bin"            dist/yunzii_al65.bin
+          cp ".build/$base.elf"     dist/yunzii_al65.elf
+          cp ".build/$base.map"     dist/yunzii_al65.map
+          files=yunzii_al65.bin
+          if [ -f "keyboards/$KEYBOARD/al65_via.json" ]; then
+            cp "keyboards/$KEYBOARD/al65_via.json" dist/al65_via.json
+            files="$files al65_via.json"
+          fi
+          dfu-suffix --check dist/yunzii_al65.bin
+          cd dist && sha256sum $files | tee SHA256SUMS
           {
-            echo "### Firmware (\`${GITHUB_SHA::7}\`)"
+            echo "### Firmware (\`${GITHUB_SHA::7}\`, \`$KEYBOARD\`)"
             echo '```'
             arm-none-eabi-gcc --version | head -1
-            arm-none-eabi-size yunzii_al65_via.elf
-            ls -l yunzii_al65_via.bin
+            arm-none-eabi-size yunzii_al65.elf
+            ls -l yunzii_al65.bin
             cat SHA256SUMS
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -181,10 +198,11 @@ jobs:
       - name: QMK unit tests
         run: make test:all SKIP_GIT=yes -j"$(nproc)"
 
-  # The built ELF booted in Renode's STM32F103 platform: wake-up and start
+  # The built ELF booted in Renode's STM32F103 platform: the boot and a key
+  # press, and, against what the vendor firmware does, the wake-up and start
   # commands to the wireless module per switch position, the battery report,
   # a key press over Bluetooth, and the sleep modes with their wake-up by key
-  # and by RTC alarm (see util/al65/renode/run.sh).
+  # and by RTC alarm (see util/al65/renode/run.sh). Only RENODE_SCENARIOS.
   simulate:
     needs: build
     runs-on: ubuntu-24.04
@@ -214,7 +232,7 @@ jobs:
           rm "$RUNNER_TEMP/renode.tar.gz"
 
       - name: Simulate
-        run: RENODE=~/renode/renode util/al65/renode/run.sh dist/yunzii_al65_via.elf
+        run: SCENARIOS="$RENODE_SCENARIOS" RENODE=~/renode/renode util/al65/renode/run.sh dist/yunzii_al65.elf
 
   nightly:
     if: github.ref == 'refs/heads/master'
@@ -242,10 +260,13 @@ jobs:
             echo
             echo "| File | Use |"
             echo "|---|---|"
-            echo "| \`yunzii_al65_via.bin\` | Flash with QMK Toolbox, the same way as the official \`YUNZII_AL65_RESET_V0104_20241207.bin\` (stm32duino bootloader, DFU suffix 1EAF:0003) |"
-            echo "| \`al65_via.json\` | VIA definition for this firmware (VIA, Settings: Show Design tab on; Design tab: Load Draft Definition). Checked against this build by CI |"
+            echo "| \`yunzii_al65.bin\` | Flash with QMK Toolbox, the same way as the official \`YUNZII_AL65_RESET_V0104_20241207.bin\` (stm32duino bootloader, DFU suffix 1EAF:0003) |"
+            if [ -f al65_via.json ]; then
+              echo "| \`al65_via.json\` | VIA definition for this firmware (VIA, Settings: Show Design tab on; Design tab: Load Draft Definition). Checked against this build by CI |"
+            fi
             echo
             echo "Notes:"
+            echo "- Since 2026-12-19 this is the port to current QMK (\`keyboards/yunzii/al65\`), no longer the vendor's code. Its file is \`yunzii_al65.bin\` (before: \`yunzii_al65_via.bin\`). Flashed over the official firmware or an older nightly, it starts from the default settings once, the Bluetooth host included."
             echo "- The VIA keymap, macros and lighting settings are reset to the defaults whenever the build date differs from the firmware on the keyboard (QMK's VIA EEPROM check uses the build date)."
             echo "- The wireless module has its own firmware; flashing this file does not change it."
             echo
@@ -255,7 +276,7 @@ jobs:
           } > notes.md
           # replace the previous nightly: release and its tag
           gh release delete nightly --repo "$GITHUB_REPOSITORY" --cleanup-tag -y || true
-          gh release create nightly yunzii_al65_via.bin al65_via.json SHA256SUMS \
+          gh release create nightly yunzii_al65.bin $(ls al65_via.json 2>/dev/null) SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "Firmware nightly (master ${GITHUB_SHA::7}, $date)" \

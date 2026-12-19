@@ -1,4 +1,5 @@
-# Host tests for the YUNZII AL65 vendor code (keyboards/smart_kb16).
+# Host tests for the YUNZII AL65 vendor code (keyboards/smart_kb16) and for
+# the parts of the port (keyboards/yunzii/al65) that do not touch hardware.
 #
 #   make -C util/al65/host_tests
 #
@@ -9,6 +10,7 @@
 
 ROOT    := ../../..
 KB      := $(ROOT)/keyboards/smart_kb16
+PORT    := $(ROOT)/keyboards/yunzii/al65
 BUILD   := build
 
 CC      ?= cc
@@ -21,7 +23,7 @@ INC     := -Istubs -I. -I$(ROOT)/tmk_core/protocol -I$(ROOT)/quantum -I$(KB) -I$
 
 COMMON  := check.c fakes.c
 
-TESTS   := $(BUILD)/test_smart_ble $(BUILD)/test_battery
+TESTS   := $(BUILD)/test_smart_ble $(BUILD)/test_battery $(BUILD)/test_module $(BUILD)/test_battery_level
 
 .PHONY: test clean
 test: $(TESTS)
@@ -34,6 +36,14 @@ $(BUILD)/test_smart_ble: test_smart_ble.c $(COMMON) $(KB)/smart_ble.c $(wildcard
 $(BUILD)/test_battery: test_battery.c $(COMMON) $(KB)/mk650/battery.c $(wildcard stubs/*.h) check.h
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(DEFS) $(INC) -o $@ test_battery.c $(COMMON) $(KB)/mk650/battery.c
+
+$(BUILD)/test_module: test_module.c $(COMMON) $(PORT)/module.c $(PORT)/module.h $(wildcard stubs/*.h) check.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(DEFS) $(INC) -I$(PORT) -o $@ test_module.c $(COMMON) $(PORT)/module.c
+
+$(BUILD)/test_battery_level: test_battery_level.c $(COMMON) $(PORT)/battery_level.c $(PORT)/battery_level.h check.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(DEFS) $(INC) -I$(PORT) -o $@ test_battery_level.c $(COMMON) $(PORT)/battery_level.c
 
 clean:
 	rm -rf $(BUILD)

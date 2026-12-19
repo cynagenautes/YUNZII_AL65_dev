@@ -13,9 +13,22 @@
 #   bt-idle-sleep  Bluetooth, connected and idle: first-level sleep (STOP
 #         mode, module left on); a key press wakes it; idle again, the RTC
 #         alarm wakes it instead and it goes on to the second-level sleep
+#   boot  USB switch position: the firmware boots without a fault, and
+#         pressing / releasing A sends a keyboard report with A, then an
+#         empty one (the reports the firmware hands to the host driver; USB
+#         itself is not modelled). The wireless module is not checked.
+#   leds  the port only (its WS2812 driver): after boot, the frame sent to
+#         the LED chain has key and underglow LEDs lit by the default
+#         effects, its last five LEDs copy underglow LEDs 27, 26, 25, 24, 24
+#         (the vendor's mapping), and the LED power (A7) is on
+#
+# The expected output is what the vendor firmware (keyboards/smart_kb16) does.
+# The port to current QMK (keyboards/yunzii/al65, issue #13) is checked
+# against the same expectations, one scenario at a time as it gets there.
 #
 # Usage: util/al65/renode/run.sh [firmware.elf]
-#   default ELF: the newest .build/smart_kb16_mk650_*.elf
+#   default ELF: the newest .build/yunzii_al65_*.elf or .build/smart_kb16_mk650_*.elf
+#   SCENARIOS="boot usb"     run only these scenarios (default: all)
 #   RENODE=/path/to/renode   (default: renode on PATH)
 #   KEEP=1                   keep the generated scripts, logs and UART dumps
 #
@@ -28,8 +41,8 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
 RENODE=${RENODE:-renode}
-ELF=${1:-$(ls -t "$ROOT"/.build/smart_kb16_mk650_*.elf 2>/dev/null | head -1)}
-[ -f "$ELF" ] || { echo "no firmware ELF (build it first: make smart_kb16/mk650:<keymap>)"; exit 2; }
+ELF=${1:-$(ls -t "$ROOT"/.build/yunzii_al65_*.elf "$ROOT"/.build/smart_kb16_mk650_*.elf 2>/dev/null | head -1)}
+[ -f "$ELF" ] || { echo "no firmware ELF (build it first: make yunzii/al65:<keymap>)"; exit 2; }
 ELF=$(cd "$(dirname "$ELF")" && pwd)/$(basename "$ELF")
 command -v "$RENODE" >/dev/null || [ -x "$RENODE" ] || { echo "renode not found (set RENODE=/path/to/renode)"; exit 2; }
 OBJDUMP=${OBJDUMP:-arm-none-eabi-objdump}
@@ -65,12 +78,14 @@ machine LoadPlatformDescription @platforms/cpus/stm32f103.repl
 machine LoadPlatformDescriptionFromString "rcc_cfgr: Python.PythonPeripheral @ sysbus 0x40021004 { size: 0x4; initable: true; filename: \"$HERE/models/rcc_cfgr.py\" }"
 machine LoadPlatformDescriptionFromString "dwt: Python.PythonPeripheral @ sysbus 0xE0001000 { size: 0x1000; initable: true; filename: \"$HERE/models/dwt.py\" }"
 machine LoadPlatformDescriptionFromString "adc1: Python.PythonPeripheral @ sysbus 0x40012400 { size: 0x400; initable: true; filename: \"$HERE/models/adc.py\" }"
+machine LoadPlatformDescriptionFromString "dma1: Python.PythonPeripheral @ sysbus 0x40020000 { size: 0x400; initable: true; filename: \"$HERE/models/dma.py\" }"
 sysbus LoadELF @$ELF
-# EEPROM emulation pages (last 8 KB) start blank
-sysbus LoadBinary @$WORK/ff8k.bin 0x0801E000
+# the settings storage (wear leveling) starts blank: the last 8 KB of the
+# flash as ChibiOS sees it (a 512 KB F103xE, board.h), see issue #19
+sysbus LoadBinary @$WORK/ff8k.bin 0x0807E000
 # the vendor bootloader carries 0xDEADBEEF at 0x080000F0; encode_boot() (smart.c) hangs without it
 sysbus WriteDoubleWord 0x080000F0 0xDEADBEEF
-# device signature: 128 KB flash (F103xB); the EEPROM emulation places its pages from it
+# device signature: 128 KB flash, as the keyboard reports it
 sysbus WriteWord 0x1FFFF7E0 128
 # RCC_CSR: LSI ready (rtc.c waits for it); RTC_CRL: RSF and RTOFF set
 sysbus Tag <0x40021024, 0x40021027> "RCC_CSR" 0x0C000003
@@ -108,11 +123,55 @@ sysbus.gpioPortC OnGPIO 14 $3
 sysbus.usart1 CreateFileBackend @$1 true
 cpu AddHook \`sysbus GetSymbolAddress "_unhandled_exception"\` "self.Log(LogLevel.Error, 'FAULT unhandled exception')"
 cpu AddHook \`sysbus GetSymbolAddress "chSysHalt"\` "self.Log(LogLevel.Error, 'FAULT chSysHalt')"
+$report_hooks
 logLevel 3
 EOF
 }
 
 head -c 8192 /dev/zero | tr '\0' '\377' > "$WORK/ff8k.bin"
+
+# The keyboard reports the firmware hands to the host driver (first argument
+# of host_keyboard_send / host_nkro_send), logged as "REPORT kbd|nkro <hex>"
+# for the scenarios that check them. Only for the symbols the ELF has.
+# NKRO: modifiers and the first 16 bytes of the key bits, without the report
+# ID (set inside host_nkro_send, after this hook, by some QMK versions).
+report_hook() { # $1 tag, $2 symbol, $3 first byte logged, $4 bytes logged
+    local addr
+    addr=$("$NM" "$ELF" | awk -v s="$2" '$3 == s {print $1}' | head -1)
+    [ -n "$addr" ] || return 0
+    echo "cpu AddHook 0x$addr \"r = self.GetRegisterUnsafe(0).RawValue; self.Log(LogLevel.Error, 'REPORT $1 ' + ' '.join('%02x' % self.Bus.ReadByte(r + i) for i in range($3, $3 + $4)))\""
+}
+report_hooks="$(report_hook kbd host_keyboard_send 0 8; report_hook nkro host_nkro_send 1 17)"
+
+# The LED frame (port only): on each ws2812_flush, A7 (GPIOA_ODR bit 7, LED
+# power) and the colour array, logged as "FRAME <A7> <hex>".
+frame_hook() {
+    local flush leds size
+    flush=$("$NM" "$ELF" | awk '$3 == "ws2812_flush" {print $1}')
+    read -r leds size < <("$NM" -S "$ELF" | awk '$4 == "ws2812_leds" {print $1, $2}')
+    [ -n "$flush" ] && [ -n "$leds" ] || return 0
+    echo "cpu AddHook 0x$flush \"self.Log(LogLevel.Error, 'FRAME %d ' % ((self.Bus.ReadDoubleWord(0x4001080C) >> 7) & 1) + ''.join('%02x' % self.Bus.ReadByte(0x$leds + i) for i in range(0x$size)))\""
+}
+report_hooks+=$'\n'"$(frame_hook)"
+
+# leds: the last frame logged. 153 LEDs of 3 bytes: keys 0-67, underglow 68-152.
+leds_check() { # $1 log; prints what is wrong, nothing if all is well
+    grep -o 'FRAME .*' "$1" | tail -1 | awk '
+        { pwr = $2; hex = $3 }
+        END {
+            if (hex == "") { print "no LED frame sent"; exit }
+            n = length(hex) / 6
+            if (n != 153) { print "frame of " n " LEDs, not 153"; exit }
+            for (i = 0; i < n; i++) led[i] = substr(hex, i * 6 + 1, 6)
+            for (i = 0; i < 68; i++) if (led[i] != "000000") keys++
+            for (i = 68; i < 148; i++) if (led[i] != "000000") under++
+            if (!keys) print "no key LED lit"
+            if (!under) print "no underglow LED lit"
+            split("27 26 25 24 24", tail, " ")
+            for (j = 1; j <= 5; j++) if (led[147 + j] != led[68 + tail[j]]) print "LED " 147 + j " is not a copy of underglow LED " tail[j]
+            if (pwr != 1) print "LED power (A7) off"
+        }'
+}
 
 hex() { od -An -tx1 -v "$1" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//'; }
 zeros() { local s=""; for ((i = 0; i < $1; i++)); do s+="00 "; done; echo -n "$s"; }
@@ -125,8 +184,15 @@ fail=0
 # reported without failing, so the scenario turns "ok" once the fix lands.
 # A line "phase" in the body starts a new capture: the expected hex then names
 # the output of each phase, separated by "|" (an empty phase: nothing sent).
+# An expected hex of "-" skips the UART check. With reports="..." set for the
+# call, the logged keyboard reports are checked too ("kbd <hex>" or
+# "nkro <hex>", separated by "|").
+# Only the scenarios named in SCENARIOS, when set.
+want() { [ -z "${SCENARIOS:-}" ] || [[ " $SCENARIOS " == *" $1 "* ]]; }
+
 run() {
     local name=$1 n=0 body="" line
+    want "$name" || return 0
     rm -f "$WORK/$name".*.bin
     while IFS= read -r line; do
         if [ "$line" = phase ]; then
@@ -151,9 +217,22 @@ run() {
     got=$(echo "$got" | tr -s ' ' | sed 's/^ //; s/ $//')
     exp=$(echo "$3" | tr -s ' ' | sed 's/^ //; s/ $//')
     known=$(echo "${6:-}" | tr -s ' ' | sed 's/^ //; s/ $//')
+    local got_reports="" exp_reports
+    got_reports=$(grep -o 'REPORT .*' "$WORK/$name.log" | sed 's/^REPORT //; s/ *$//' | paste -sd'|' | sed 's/|/ | /g' || true)
+    exp_reports=$(echo "${reports:-}" | tr -s ' ' | sed 's/^ //; s/ $//')
     if grep -q "FAULT\|There was an error\|Out of memory" "$WORK/$name.log"; then
         echo "FAIL $name: $(grep -m1 -o 'FAULT.*\|There was an error.*\|Out of memory' "$WORK/$name.log")"
         fail=1
+    elif [ -n "${leds:-}" ] && [ -n "$(leds_check "$WORK/$name.log")" ]; then
+        echo "FAIL $name: LED frame: $(leds_check "$WORK/$name.log" | paste -sd';' | sed 's/;/; /g')"
+        fail=1
+    elif [ -n "${reports+x}" ] && [ "$got_reports" != "$exp_reports" ]; then
+        echo "FAIL $name: keyboard reports differ"
+        echo "  got:      $got_reports"
+        echo "  expected: $exp_reports"
+        fail=1
+    elif [ "$exp" = - ]; then
+        echo "ok   $name"
     elif [ -n "$known" ] && [ "$got" = "$known" ]; then
         echo "known $name: $7"
     elif [ "$got" != "$exp" ]; then
@@ -168,6 +247,17 @@ run() {
 
 nkro_a="55 12 06 00 10 $(zeros 15)"
 nkro_none="55 12 06 00 $(zeros 16)"
+
+# USB position: boot, then A pressed and released. NKRO is on in fresh
+# settings: modifiers, then the key bits (A = usage 4: 0x10 in the first).
+leds=1 run leds 'emulation RunFor "1"' - true true
+
+reports="nkro 00 10 $(zeros 15) | nkro 00 $(zeros 16)" run boot '
+emulation RunFor "1.5"
+sysbus.gpioPortA.keyA Press
+emulation RunFor "0.3"
+sysbus.gpioPortA.keyA Release
+emulation RunFor "0.3"' - true true
 
 run bt '
 emulation RunFor "3"
@@ -223,8 +313,8 @@ $(module_says 55 03 00 04 00)
 emulation RunFor \"1\"" \
     "$wake_up $(start_cmd 4) $(start_cmd 4) $wake_up $module_stop | | $wake_up $(start_cmd 4) $(start_cmd 4) |" true false
 
-# Bluetooth, connected. The idle time is set past the 10 minute limit
-# (RGB_MATRIX_WIRELESS_TIME) by moving wireless_no_operation_time back:
+# Bluetooth, connected. The idle time is set past the 10 minute limit by
+# moving the time of the last key back:
 # first-level sleep, STOP mode with the module left on and the RTC alarm
 # armed. Then, one phase each:
 #   - A pressed: awake again. The module was left on: no stop command, one
@@ -233,7 +323,10 @@ emulation RunFor \"1\"" \
 #     with ALRF set: the RTC is not modelled) ends STOP mode: the handler
 #     (VectorE4) tells sleep_mode(), which goes on to the second-level sleep
 #     and stops the module
-idle_10min='sysbus WriteDoubleWord `sysbus GetSymbolAddress "wireless_no_operation_time"` 0xFFF00000'
+# the time of the last key: the vendor's wireless_no_operation_time, the port's al65_idle_since
+idle_var=wireless_no_operation_time
+if "$NM" "$ELF" | awk '$3 == "al65_idle_since" {found = 1} END {exit !found}'; then idle_var=al65_idle_since; fi
+idle_10min="sysbus WriteDoubleWord \`sysbus GetSymbolAddress \"$idle_var\"\` 0xFFF00000"
 run bt-idle-sleep "
 emulation RunFor \"3\"
 $(module_says 55 03 00 01 00)

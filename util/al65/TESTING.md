@@ -3,12 +3,19 @@
 Four layers, cheapest first. CI (`.github/workflows/al65_firmware.yml`) runs
 all of them on every push that touches the firmware.
 
+The firmware is being ported to current QMK (`keyboards/yunzii/al65`, issue
+#13), in stages. The vendor firmware (`keyboards/smart_kb16`) stays in the
+tree as the reference: its host tests still run, and the Renode scenarios
+spell out what it does, so the port is checked against the same
+expectations as it gets there. The vendor firmware itself no longer builds
+on this QMK; build it from `master` before the port lands.
+
 | Layer | Command | Checks | Time |
 |---|---|---|---|
-| Build + VIA | `make smart_kb16/mk650:default SKIP_GIT=yes` then `uv run --no-project python util/al65/check_via_json.py` | builds with no warnings; the VIA JSON matches the build | 15 s |
-| Vendor code host tests | `make -C util/al65/host_tests` | `keyboards/smart_kb16/smart_ble.c` (UART protocol to the wireless module) and `mk650/battery.c`, compiled unchanged against stubs | 5 s |
+| Build + VIA | `make yunzii/al65:default SKIP_GIT=yes` then `uv run --no-project python util/al65/check_via_json.py` | builds with no warnings; the VIA JSON (`keyboards/yunzii/al65/al65_via.json`) matches the build | 15 s |
+| Host tests | `make -C util/al65/host_tests` | the vendor's `keyboards/smart_kb16/smart_ble.c` (UART protocol to the wireless module) and `mk650/battery.c`, compiled unchanged against stubs, and the port's `keyboards/yunzii/al65/module.c` against the same bytes | 5 s |
 | QMK unit tests | `make test:all SKIP_GIT=yes -j$(nproc)` | QMK's googletest suites (tap-hold, combos, ...) on this tree's `quantum/` | 2.5 min |
-| Renode | `RENODE=/path/to/renode util/al65/renode/run.sh [elf]` | the real ELF booted on an emulated STM32F103: what reaches the wireless module on USART1 | 3 min |
+| Renode | `RENODE=/path/to/renode util/al65/renode/run.sh [elf]` | the real ELF booted on an emulated STM32F103: the keyboard reports, and what reaches the wireless module on USART1 | 3 min |
 
 ## Vendor code host tests
 
@@ -36,12 +43,20 @@ they do not fail the run, and fail it once fixed so the test gets updated:
   `64 - len`, the last `len` bytes stay 0x00
 - `batt_level()`: a reading of exactly `BATT_OFF` keeps the previous percentage
 
+The port's `module.c` (test_module.c) is held to the bytes the vendor
+firmware sends; on top, it is tested for what the port changes: frames go
+out from a queue at the module's pace (8 ms Bluetooth, 2 ms 2.4 GHz) without
+stopping the caller (#6), queued reports are dropped when the link changes
+and the keys from 0x78 up are sent again after a reconnect (#20), mouse
+movement from rest is sent (the vendor's bug above).
+
 ## QMK unit tests
 
-The vendor changes in `quantum/eeconfig.c` and `quantum/keyboard.c` are
-wrapped in `#ifdef KEYBOARD_smart_kb16` (defined by the keyboard build only),
-so the test builds compile upstream QMK there. The firmware is byte for byte
-the same.
+Everything outside `keyboards/`, `util/al65/` and `.github/` is QMK master:
+the vendor's changes to the core were dropped with the merge. The one
+change since: `tmk_core/protocol/usb_descriptor.h` lets a keyboard set
+`RAW_EPSIZE` (`#ifndef`), for the AL65's 64-byte raw HID (module firmware
+update relay, issue #8).
 
 ## Renode
 
@@ -50,8 +65,14 @@ USB. `run.sh` adds what the firmware needs to reach its main loop:
 
 - `models/rcc_cfgr.py`: clock switch status follows the switch request
 - `models/dwt.py`: a cycle counter for ChibiOS polled delays (`wait_us`)
-- `models/adc.py`: ADC1 with fixed readings (battery about 3.9 V, 76 %)
+- `models/adc.py`: ADC1 with fixed readings (battery about 3.9 V, 76 %),
+  read polled (the vendor firmware) or through DMA (ChibiOS' ADC driver, the
+  port): then the model writes the readings to the memory DMA1 channel 1
+  points at, sets its flags and raises its interrupt
+- `models/dma.py`: DMA1's registers (no transfers of its own)
 - tags: LSI ready, RTC synchronised, 128 KB flash size signature
+- the settings storage starts blank (0xFF) at `0x0807E000`, where both
+  firmwares put it (#19)
 - 0xDEADBEEF at 0x080000F0: `encode_boot()` (`smart.c`) hangs unless the
   vendor bootloader's marker is there (so does real hardware with another
   bootloader)
@@ -62,9 +83,17 @@ USB. `run.sh` adds what the firmware needs to reach its main loop:
   also to EXTI line 2 (the GPIO model does not pass inputs on to EXTI), so a
   key edge ends STOP mode
 
-Scenarios (expected USART1 bytes are spelled out in `run.sh`):
+Scenarios (expected USART1 bytes are spelled out in `run.sh`, as the vendor
+firmware sends them):
 
-- `bt`: BT switch position: 60 wake-up bytes and the "YUNZII AL65 BT1" start
+- `boot`: USB switch position: no fault while booting, and pressing and
+  releasing A hands the host driver a keyboard report with A, then an empty
+  one (hooks on `host_keyboard_send` / `host_nkro_send` log their argument;
+  USB itself is not there). Does not look at the wireless module
+- `leds` (the port only, it hooks its WS2812 driver): a second after boot,
+  the last frame sent to the LED chain has key and underglow LEDs lit by the
+  default effects, LEDs 148-152 copy underglow LEDs 27, 26, 25, 24, 24 (the
+  vendor's mapping of the end of the strip) and the LED power (A7) is on- `bt`: BT switch position: 60 wake-up bytes and the "YUNZII AL65 BT1" start
   command twice; after the module reports "connected", the battery frame
   (`55 02 09 4C`), then an NKRO frame with A pressed and one with nothing
 - `24g`: 2.4G switch position: start command for mode 4
@@ -81,6 +110,10 @@ Scenarios (expected USART1 bytes are spelled out in `run.sh`):
   interrupt wakes it instead (raised by hand, the RTC is not modelled): the
   firmware goes on to the second-level sleep and stops the module
 
+`SCENARIOS="boot usb"` runs only those. CI runs them all on the port
+(`RENODE_SCENARIOS` in the workflow): since stage 4 it does what the vendor
+firmware does in every one of them.
+
 A line `phase` in a scenario starts a new capture, so the expected output can
 say when something is sent, not only what (`a | | b`: nothing in the second
 phase).
@@ -93,17 +126,34 @@ In the emulator any interrupt ends `WFI`, also in STOP mode, where the real
 MCU only wakes on EXTI lines: do not send module bytes to a sleeping keyboard
 in a scenario and take the result for a wake-up by key.
 
+## Settings storage test on the keyboard (issue #19)
+
+The settings live in the MCU flash (wear leveling): writes go to a log,
+and when the log is full the storage is erased and written back
+(consolidation). A test build of the port makes that happen on demand:
+
+    make yunzii/al65:default SKIP_GIT=yes EXTRAFLAGS=-DAL65_WL_STRESS
+
+Fn + right Ctrl (`AL_BATT`, which does nothing else before stage 4) then
+rewrites one setting 3000 times, which fills the log several times over,
+and types `wl ok` when done. A change made in VIA before, and Win Lock,
+must still be there afterwards and after unplugging. Rebuild from clean
+(`rm -rf .build/obj_yunzii_al65_default`) when the flags change, and do not
+publish such a build.
+
 ## Sleep tests on the keyboard without the wait
 
 A wireless keyboard left alone sleeps after 10 minutes (first level, the
 module stays on) and 26 minutes later the RTC alarm moves it on to the second
 level (module off). A test build can shorten both, here to 30 seconds each:
 
-    make smart_kb16/mk650:default SKIP_GIT=yes \
-        EXTRAFLAGS="-DRGB_MATRIX_WIRELESS_TIME=30000 -DRTC_ALARM_SECONDS=30"
+    make yunzii/al65:default SKIP_GIT=yes \
+        EXTRAFLAGS="-DAL65_IDLE_SLEEP_MS=30000 -DRTC_ALARM_SECONDS=30"
 
-Rebuild from clean (`rm -rf .build/obj_smart_kb16_mk650_default`) when the
-flags change, and do not publish such a build.
+(The vendor firmware on `master`: `make smart_kb16/mk650:default` with
+`-DRGB_MATRIX_WIRELESS_TIME=30000 -DRTC_ALARM_SECONDS=30`.) Rebuild from
+clean (`rm -rf .build/obj_yunzii_al65_default`) when the flags change, and
+do not publish such a build.
 
 Not covered anywhere without hardware: USB (enumeration, suspend / wakeup,
 VIA over raw HID), the RTC itself (alarm timing), the LED chain timing, the wireless module itself and the
