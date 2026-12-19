@@ -26,6 +26,7 @@
 
 #include "al65.h"
 #include "module.h"
+#include "event_log.h"
 #include "connection.h"
 #include "raw_hid.h"
 
@@ -101,6 +102,7 @@ static uint8_t read_switch(void) {
 }
 
 static void set_link(enum link_state l) {
+    AL65_LOG(EV_LINK, l, mode, 0);
     link       = l;
     link_since = timer_read32();
 }

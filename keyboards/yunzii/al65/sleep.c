@@ -31,6 +31,7 @@
 
 #include "al65.h"
 #include "module.h"
+#include "event_log.h"
 #include "usb_main.h"
 #include "usb_util.h"
 
@@ -140,6 +141,7 @@ static bool go_to_sleep(void) {
     palSetLineMode(OSC_OUT_PIN, PAL_MODE_INPUT_ANALOG);
     adcStop(&ADCD1);
     bool by_key = sleep_until_woken();
+    AL65_LOG(EV_WAKE, 0, by_key, gpio_read_pin(PLUG_IN_PIN) | al65_rtc_alarm_fired << 1 | !gpio_read_pin(BT_MODE_PIN) << 2 | !gpio_read_pin(PRF_MODE_PIN) << 3);
     stm32_clock_init(); // STOP leaves the MCU on the internal 8 MHz
     matrix_init();      // the columns back to how QMK scans them
     adcStart(&ADCD1, NULL);
@@ -149,7 +151,9 @@ static bool go_to_sleep(void) {
 }
 
 /* True when a key woke it */
-static bool second_level_sleep(void) {
+static bool second_level_sleep(uint8_t cause) {
+    AL65_LOG(EV_SLEEP, 2, cause, 0);
+    (void)cause;
     module_stop();
     bool by_key = go_to_sleep();
     init_usb_driver(&USB_DRIVER);
@@ -171,17 +175,19 @@ static uint32_t pc_shown_input_at;
 static void show_pc_input(void) {
     /* one step and back: no key, nothing moves for good */
     static report_mouse_t nudge[] = {{.x = 1}, {.x = -1}};
+    AL65_LOG(EV_NUDGE, 0, 0, 0);
     host_mouse_send(&nudge[0]);
     host_mouse_send(&nudge[1]);
 }
 
 static void first_level_sleep(void) {
+    AL65_LOG(EV_SLEEP, 1, CAUSE_IDLE, 0);
     al65_rtc_alarm_arm();
     go_to_sleep();
     al65_rtc_alarm_disarm();
     if (al65_rtc_alarm_fired) {
         al65_rtc_alarm_fired = false;
-        second_level_sleep();
+        second_level_sleep(CAUSE_RTC);
         return;
     }
     gpio_write_pin_high(USB_PULLUP_PIN);
@@ -227,6 +233,13 @@ void al65_sleep_task(void) {
         init_usb_driver(&USB_DRIVER);
     }
     usb_suspend_task();
+#ifdef AL65_EVENT_LOG
+    static uint8_t usb_state;
+    if (USB_DRIVER.state != usb_state) {
+        usb_state = USB_DRIVER.state;
+        AL65_LOG(EV_USB, usb_state, 0, 0);
+    }
+#endif
 
     bool connected = al65_link() == LINK_CONNECTED;
     if (last_input_activity_time() != last_activity || (connected && !was_connected)) {
@@ -240,7 +253,7 @@ void al65_sleep_task(void) {
     }
     if (al65_battery_empty()) {
         wake_pc_on_connect = false;
-        second_level_sleep();
+        second_level_sleep(CAUSE_BATTERY);
         return;
     }
     if (al65_mode() != AL65_MODE_BT && al65_mode() != AL65_MODE_24G) {
@@ -256,10 +269,20 @@ void al65_sleep_task(void) {
             }
             if (module_host_suspended()) { // 2.4G: the PC sleeps
                 if (pc_shown_input && timer_elapsed32(pc_shown_input_at) < WAKE_PC_GRACE_MS) {
+#ifdef AL65_EVENT_LOG
+                    static uint32_t logged_for;
+                    if (logged_for != pc_shown_input_at) {
+                        logged_for = pc_shown_input_at;
+                        AL65_LOG(EV_GRACE, 0, 0, 0);
+                    }
+#endif
                     break;
                 }
                 pc_shown_input     = false;
-                wake_pc_on_connect = second_level_sleep();
+                wake_pc_on_connect = second_level_sleep(CAUSE_PC_ASLEEP);
+#ifdef AL65_NO_WAKE_PC
+                wake_pc_on_connect = false; // probe build: as the nightly before the fix
+#endif
             } else if (timer_elapsed32(al65_idle_since) >= AL65_IDLE_SLEEP_MS) {
                 first_level_sleep();
             }
@@ -267,13 +290,13 @@ void al65_sleep_task(void) {
         case LINK_CONNECTING:
             if (al65_link_elapsed() >= CONNECT_GIVE_UP_MS) {
                 wake_pc_on_connect = false;
-                second_level_sleep();
+                second_level_sleep(CAUSE_CONNECT_TIMEOUT);
             }
             break;
         case LINK_PAIRING:
             if (al65_link_elapsed() >= PAIR_GIVE_UP_MS) {
                 wake_pc_on_connect = false;
-                second_level_sleep();
+                second_level_sleep(CAUSE_PAIR_TIMEOUT);
             }
             break;
         default:

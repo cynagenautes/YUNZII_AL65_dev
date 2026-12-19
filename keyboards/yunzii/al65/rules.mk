@@ -25,3 +25,4 @@ SRC += battery_level.c battery_monitor.c
 
 # The sleep modes (sleep.c) and their RTC alarm (rtc_alarm.c)
 SRC += sleep.c rtc_alarm.c
+SRC += event_log.c

@@ -35,6 +35,7 @@
  */
 
 #include "module.h"
+#include "event_log.h"
 #include <string.h>
 #include "uart.h"
 #include "timer.h"
@@ -192,6 +193,7 @@ static void push_start(uint16_t delay_ms) {
 }
 
 void module_start(uint8_t m) {
+    AL65_LOG(EV_CMD, 1, m, 0);
     new_command(valid_mode(m));
     push_wake_up(POWER_ON_MS);
     push_start(COMMAND_GAP_MS);
@@ -199,6 +201,7 @@ void module_start(uint8_t m) {
 }
 
 void module_pair(uint8_t m) {
+    AL65_LOG(EV_CMD, 2, m, 0);
     new_command(valid_mode(m));
     const uint8_t cmd[] = {FRAME_SYNC, 0x03, 0x00, mode, 0x01};
     push_wake_up(POWER_ON_MS);
@@ -207,6 +210,7 @@ void module_pair(uint8_t m) {
 }
 
 void module_stop(void) {
+    AL65_LOG(EV_CMD, 3, mode, 0);
     new_command(mode);
     const uint8_t cmd[] = {FRAME_SYNC, 0x02, 0x00, 0x00};
     push_wake_up(STOP_SETTLE_MS);
@@ -229,6 +233,7 @@ void        module_flush(void) {
 /* ---- Reports ---- */
 
 void module_send_keyboard(const report_keyboard_t *r) {
+    AL65_LOG(EV_KEYS, r->mods || r->keys[0], connected, 0);
     if (!connected) return;
     uint8_t f[3 + KEYBOARD_REPORT_SIZE] = {FRAME_SYNC, 0x09, 0x01, r->mods, r->reserved};
     memcpy(&f[5], r->keys, KEYBOARD_REPORT_KEYS);
@@ -255,6 +260,11 @@ static void send_high_keys(const report_nkro_t *r) {
 }
 
 void module_send_nkro(const report_nkro_t *r) {
+#ifdef AL65_EVENT_LOG
+    bool down = r->mods;
+    for (uint8_t i = 0; i < NKRO_REPORT_BITS; i++) down |= r->bits[i];
+    AL65_LOG(EV_KEYS, down, connected, 0);
+#endif
     if (!connected) return;
     uint8_t f[2 + NKRO_FRAME_BYTES] = {FRAME_SYNC, NKRO_FRAME_BYTES, r->report_id, r->mods};
     memcpy(&f[4], r->bits, NKRO_FRAME_BYTES - 2);
@@ -294,6 +304,7 @@ static void received(const uint8_t *p, uint8_t len) {
         module_relay_from_module(p, len);
         return;
     }
+    AL65_LOG(EV_RX, p[0], len > 1 ? p[1] : 0, len > 2 ? p[2] : 0);
     if (len != 3 || p[1] != mode) {
         return; // not a status of the current mode
     }

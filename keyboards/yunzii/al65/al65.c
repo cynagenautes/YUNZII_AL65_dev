@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "al65.h"
+#include "event_log.h"
 
 /* Pins outside the matrix (from the vendor firmware, keyboards/smart_kb16) */
 #define AL65_USB_PULLUP_PIN A8 // high: D+ pull-up on, the PC sees the keyboard
@@ -106,6 +107,7 @@ static void reset_task(void) {
 }
 
 void housekeeping_task_kb(void) {
+    al65_log_task();
     reset_task();
     al65_battery_task();
     al65_sleep_task();
@@ -218,6 +220,9 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
             }
 #else
             al65_led_battery_query = record->event.pressed;
+            if (record->event.pressed) {
+                al65_log_request_dump(); // probe build only
+            }
 #endif
             return false;
         case AL_24G ... AL_BT3:
@@ -245,6 +250,7 @@ void keyboard_post_init_kb(void) {
     }
 
     al65_rtc_alarm_init();
+    AL65_LOG(EV_BOOT, 0, 0, 0);
 
     keyboard_post_init_user();
 }
