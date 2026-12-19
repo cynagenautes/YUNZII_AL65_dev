@@ -266,6 +266,7 @@ jobs:
             fi
             echo
             echo "Notes:"
+            echo "- Since 2026-12-19 this is the port to current QMK (\`keyboards/yunzii/al65\`), no longer the vendor's code. Its file is \`yunzii_al65.bin\` (before: \`yunzii_al65_via.bin\`). Flashed over the official firmware or an older nightly, it starts from the default settings once, the Bluetooth host included."
             echo "- The VIA keymap, macros and lighting settings are reset to the defaults whenever the build date differs from the firmware on the keyboard (QMK's VIA EEPROM check uses the build date)."
             echo "- The wireless module has its own firmware; flashing this file does not change it."
             echo
