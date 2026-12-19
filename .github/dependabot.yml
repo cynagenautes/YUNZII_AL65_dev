@@ -1,9 +1,8 @@
+# Updates for the GitHub Actions that .github/workflows uses, proposed as
+# pull requests once a week.
 version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
-    labels: CI
-    reviewers:
-      - "qmk/collaborators"
     schedule:
-      interval: "daily"
+      interval: "weekly"

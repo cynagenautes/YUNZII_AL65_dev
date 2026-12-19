@@ -6,6 +6,7 @@
 /* Pins outside the matrix (from the vendor firmware, keyboards/smart_kb16) */
 #define AL65_USB_PULLUP_PIN A8 // high: D+ pull-up on, the PC sees the keyboard
 #define AL65_LED_POWER_PIN A7  // high: power to the 153 LEDs
+#define AL65_PLUG_IN_PIN B9    // high: USB power
 
 void keyboard_pre_init_kb(void) {
     /* The board file sets DR10 to RTC_BOOTLOADER_FLAG on every boot, so that
@@ -171,6 +172,10 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
                 eeconfig_update_keymap(&keymap_config);
             }
             return false;
+        /* DFU has no time limit and needs the cable: on battery it would
+         * only leave the keyboard dead until the switch goes to USB. */
+        case QK_BOOT:
+            return gpio_read_pin(AL65_PLUG_IN_PIN);
         case AL_RST:
             if (!reset_flashing) {
                 reset_held = record->event.pressed;
@@ -244,10 +249,14 @@ void keyboard_post_init_kb(void) {
     keyboard_post_init_user();
 }
 
-/* Entering the bootloader and resetting, as the vendor firmware does
- * (its changes to platforms/chibios/bootloaders/stm32duino.c). */
+/* Entering the bootloader (QK_BOOT, issue #28). The vendor's bootloader
+ * reads DR10 at reset and clears it: RTC_BOOTLOADER_FLAG enters DFU, any
+ * other value starts the firmware unless Esc is held. The vendor firmware
+ * wrote RTC_BOOTLOADER_JUST_UPLOADED here, so QK_BOOT only restarted. The
+ * board file reserves DFU on every boot as well; keyboard_pre_init_kb()
+ * drops that, so that an unexpected reset never stops in DFU. */
 void bootloader_jump(void) {
-    BKP->DR10 = RTC_BOOTLOADER_JUST_UPLOADED;
+    BKP->DR10 = RTC_BOOTLOADER_FLAG;
     NVIC_SystemReset();
 }
 
