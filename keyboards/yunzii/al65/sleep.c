@@ -15,6 +15,9 @@
  *     wakes it and the module starts again on the switch's mode.
  *   - both are woken by a key (rows on EXTI; a bounce sleeps again), the USB
  *     cable and the mode switch.
+ *   - 2.4G, the PC asleep: a key wakes the keyboard, and once the link is
+ *     back the PC is shown some input so that it wakes too (the vendor
+ *     firmware tapped KC_F24 there, this moves the mouse one step and back).
  *   - USB: while the PC sleeps (USB suspend), the LEDs are off and a key
  *     wakes the PC (USB remote wakeup).
  *
@@ -36,6 +39,7 @@
 #define USB_REINIT_MS 100        // after the first-level sleep
 #define USB_SUSPEND_SETTLE_MS 500 // USB suspended this long: the PC sleeps
 #define DEBOUNCE_MS 3
+#define WAKE_PC_GRACE_MS 10000 // after the input that should wake the PC (2.4G)
 #define USB_STATUS_REMOTE_WAKEUP 2U // GET_STATUS: the host allows remote wakeup (as chibios.c)
 
 #define PLUG_IN_PIN B9
@@ -108,21 +112,24 @@ static bool any_row_low(void) {
 }
 
 /* STOP until something wakes the keyboard. A key edge with no key down
- * once settled (a bounce) goes back to sleep. */
-static void sleep_until_woken(void) {
+ * once settled (a bounce) goes back to sleep. True when a key woke it. */
+static bool sleep_until_woken(void) {
+    bool by_key;
     key_edge = false;
     arm_wake_sources();
     for (;;) {
         stop_mode();
-        if (!key_edge) break; // USB, the switch, the RTC alarm
+        by_key = key_edge;
+        if (!by_key) break; // USB, the switch, the RTC alarm
         wait_ms(DEBOUNCE_MS);
         if (any_row_low()) break;
         key_edge = false;
     }
     disarm_wake_sources();
+    return by_key;
 }
 
-static void go_to_sleep(void) {
+static bool go_to_sleep(void) {
     al65_lighting_sleep(true);
     module_flush();
     usb_disconnect();
@@ -132,20 +139,40 @@ static void go_to_sleep(void) {
     palSetLineMode(OSC_IN_PIN, PAL_MODE_INPUT_ANALOG);
     palSetLineMode(OSC_OUT_PIN, PAL_MODE_INPUT_ANALOG);
     adcStop(&ADCD1);
-    sleep_until_woken();
+    bool by_key = sleep_until_woken();
     stm32_clock_init(); // STOP leaves the MCU on the internal 8 MHz
     matrix_init();      // the columns back to how QMK scans them
     adcStart(&ADCD1, NULL);
     al65_lighting_sleep(false);
     al65_idle_since = timer_read32();
+    return by_key;
 }
 
-static void second_level_sleep(void) {
+/* True when a key woke it */
+static bool second_level_sleep(void) {
     module_stop();
-    go_to_sleep();
+    bool by_key = go_to_sleep();
     init_usb_driver(&USB_DRIVER);
     gpio_write_pin_high(USB_PULLUP_PIN);
     al65_wireless_restart();
+    return by_key;
+}
+
+/* 2.4G, woken by a key while the PC sleeps: the key is lost (no link yet),
+ * and once the link is back the dongle still says the PC sleeps. So, once
+ * connected, show the PC some input (the vendor firmware tapped KC_F24
+ * there, issue #4), and give it time to wake before its "asleep" counts
+ * again. Without input the keyboard went straight back to sleep and the
+ * PC never woke. */
+static bool     wake_pc_on_connect;
+static bool     pc_shown_input;
+static uint32_t pc_shown_input_at;
+
+static void show_pc_input(void) {
+    /* one step and back: no key, nothing moves for good */
+    static report_mouse_t nudge[] = {{.x = 1}, {.x = -1}};
+    host_mouse_send(&nudge[0]);
+    host_mouse_send(&nudge[1]);
 }
 
 static void first_level_sleep(void) {
@@ -208,7 +235,11 @@ void al65_sleep_task(void) {
     }
     was_connected = connected;
 
+    if (al65_mode() != AL65_MODE_24G) {
+        wake_pc_on_connect = false;
+    }
     if (al65_battery_empty()) {
+        wake_pc_on_connect = false;
         second_level_sleep();
         return;
     }
@@ -217,17 +248,33 @@ void al65_sleep_task(void) {
     }
     switch (al65_link()) {
         case LINK_CONNECTED:
-            if (module_host_suspended()) {
-                second_level_sleep(); // 2.4G: the PC sleeps
+            if (wake_pc_on_connect) {
+                wake_pc_on_connect = false;
+                pc_shown_input     = true;
+                pc_shown_input_at  = timer_read32();
+                show_pc_input();
+            }
+            if (module_host_suspended()) { // 2.4G: the PC sleeps
+                if (pc_shown_input && timer_elapsed32(pc_shown_input_at) < WAKE_PC_GRACE_MS) {
+                    break;
+                }
+                pc_shown_input     = false;
+                wake_pc_on_connect = second_level_sleep();
             } else if (timer_elapsed32(al65_idle_since) >= AL65_IDLE_SLEEP_MS) {
                 first_level_sleep();
             }
             break;
         case LINK_CONNECTING:
-            if (al65_link_elapsed() >= CONNECT_GIVE_UP_MS) second_level_sleep();
+            if (al65_link_elapsed() >= CONNECT_GIVE_UP_MS) {
+                wake_pc_on_connect = false;
+                second_level_sleep();
+            }
             break;
         case LINK_PAIRING:
-            if (al65_link_elapsed() >= PAIR_GIVE_UP_MS) second_level_sleep();
+            if (al65_link_elapsed() >= PAIR_GIVE_UP_MS) {
+                wake_pc_on_connect = false;
+                second_level_sleep();
+            }
             break;
         default:
             break;

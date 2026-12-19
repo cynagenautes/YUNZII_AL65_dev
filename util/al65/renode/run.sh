@@ -290,8 +290,13 @@ module_stop="55 02 00 00"
 #     is not noticed, the keyboard wakes up here.)
 #   - A pressed for 100 ms: the firmware wakes up and restarts the module (the
 #     key is released before the link is back, so it is not sent)
-#   - the dongle reports connected: nothing sent. The vendor code tapped
-#     KC_F24 here (issue #4).
+#   - the dongle reports connected: the vendor firmware sends nothing (it
+#     tapped KC_F24 here before issue #4). The port moves the mouse one step
+#     and back, so that the PC, still asleep, sees input and wakes too.
+wake_pc=""
+if "$NM" "$ELF" | awk '$3 == "al65_idle_since" {found = 1} END {exit !found}'; then
+    wake_pc="55 06 02 00 01 00 00 00 55 06 02 00 ff 00 00 00"
+fi
 run 24g-sleep "
 emulation RunFor \"1.5\"
 $(module_says 55 03 00 04 00)
@@ -311,7 +316,7 @@ emulation RunFor \"1.5\"
 phase
 $(module_says 55 03 00 04 00)
 emulation RunFor \"1\"" \
-    "$wake_up $(start_cmd 4) $(start_cmd 4) $wake_up $module_stop | | $wake_up $(start_cmd 4) $(start_cmd 4) |" true false
+    "$wake_up $(start_cmd 4) $(start_cmd 4) $wake_up $module_stop | | $wake_up $(start_cmd 4) $(start_cmd 4) | $wake_pc" true false
 
 # Bluetooth, connected. The idle time is set past the 10 minute limit by
 # moving the time of the last key back:
