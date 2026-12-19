@@ -7,7 +7,8 @@
 # built in stages. The vendor firmware (keyboards/smart_kb16) stays in the
 # tree as the reference for the port but no longer builds on this QMK.
 #
-#   - push to any branch touching the firmware: build, check the VIA JSON
+#   - push to any branch touching the firmware: `qmk lint --strict` on the
+#     keyboard, build, check the VIA JSON
 #     against the built ELF with util/al65/check_via_json.py (once the port
 #     has VIA), files as a workflow artifact (Actions run page, kept 14 days)
 #   - push to master: also replace the rolling prerelease "nightly" (tag moved
@@ -120,6 +121,11 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/venv" -r requirements.txt "qmk==$QMK_CLI_VERSION"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           echo "QMK_HOME=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+
+      # QMK's own checks of the keyboard definition (keyboard.json, config.h,
+      # rules.mk, keymaps), as QMK's "PR Lint keyboards" does upstream
+      - name: qmk lint
+        run: qmk lint --strict --keyboard "$KEYBOARD"
 
       - name: Build
         run: |
