@@ -91,7 +91,7 @@ jobs:
 
       - name: ARM toolchain (cache)
         id: toolchain
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/arm-toolchain
           key: ${{ env.ARM_TOOLCHAIN }}-${{ env.ARM_TOOLCHAIN_SHA256 }}
