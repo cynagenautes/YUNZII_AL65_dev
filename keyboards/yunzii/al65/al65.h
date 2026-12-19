@@ -8,8 +8,10 @@
 
 /* The layers of the default keymap, as in the vendor firmware. AL_MAC and
  * AL_WIN move the default layer between the two halves (BASE <-> BASE,
- * FROW <-> FROW), so a keymap must keep this order. The FROW layers put
- * F1-F12 on the number row; the FN layers are the Fn layers of each. */
+ * FROW <-> FROW), so a keymap must keep this order. In the vendor keymap
+ * the FROW layers put F1-F12 on the number row and the FN layers are the
+ * Fn layers of each; the default keymap here makes FROW the Fn layer
+ * (keymaps/default/keymap.c). */
 enum al65_layers {
     WIN_BASE,
     WIN_FROW,
