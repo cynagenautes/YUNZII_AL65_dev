@@ -16,11 +16,12 @@
  *   - both are woken by a key (rows on EXTI; a bounce sleeps again), the USB
  *     cable and the mode switch.
  *   - USB: while the PC sleeps (USB suspend), the LEDs are off and a key
- *     wakes the PC (USB remote wakeup).
+ *     wakes the PC (USB remote wakeup). Once the bus is back, the mouse
+ *     moves one step and back (Keychron's way, see show_pc_input()).
  *
  * What differs from the vendor firmware: on USB it does not stop the MCU
- * while the PC sleeps (bus powered then) and does not move the mouse to
- * wake the PC (#4): QMK's remote wakeup is sent on a key press instead.
+ * while the PC sleeps (bus powered then), and after waking the PC it moves
+ * the mouse instead of tapping KC_F24.
  * The keyboard config keeps QMK's own suspend loop off (no_startup_check),
  * so that the wireless modes run while a cable is plugged into a sleeping
  * PC: this does the USB part.
@@ -37,6 +38,7 @@
 #define USB_SUSPEND_SETTLE_MS 500 // USB suspended this long: the PC sleeps
 #define DEBOUNCE_MS 3
 #define USB_STATUS_REMOTE_WAKEUP 2U // GET_STATUS: the host allows remote wakeup (as chibios.c)
+#define USB_WAKE_INPUT_MS 200       // after the remote wakeup: the input that keeps the PC awake
 
 #define PLUG_IN_PIN B9
 #define BT_MODE_PIN C15
@@ -164,10 +166,34 @@ static void first_level_sleep(void) {
     al65_battery_report_again();
 }
 
-/* The PC sleeps (USB suspend, in USB mode): LEDs off; a key wakes it. */
+/* After a key woke the PC: the key itself was pressed while the bus slept
+ * and never reached the PC, and only a change is sent again. Without input
+ * Windows (Modern Standby) put the bus back to sleep about a second later
+ * and Android kept its screen off: a second key was needed. A mouse step
+ * and back is input to the PC that types nothing and binds to nothing.
+ *
+ * Taken from Keychron's firmware: usb_remote_wakeup() in
+ * keyboards/keychron/common/wireless/transport.c of Keychron/qmk_firmware
+ * (branch 2025q3), which waits 300 ms after usbWakeupHost() and then
+ * moves the mouse left and right ("Wiggle to wakeup"). The firmware on
+ * master did the same after issue #4.
+ *
+ * Not at once: ChibiOS takes the bus as active 2 ms after the remote
+ * wakeup, long before the PC polls again (logged: a nudge sent then was
+ * still queued 200 ms later and did not keep the PC awake, while a key
+ * pressed 170 ms after the wakeup did). 200 ms was checked on Windows
+ * and Android; Keychron waits 300. */
+static void show_pc_input(void) {
+    static report_mouse_t nudge[] = {{.x = 1}, {.x = -1}};
+    host_mouse_send(&nudge[0]);
+    host_mouse_send(&nudge[1]);
+}
+
+/* The PC sleeps (USB suspend, in USB mode): LEDs off; a key wakes it, and
+ * once the bus is back the PC is shown some input. */
 static void usb_suspend_task(void) {
-    static bool     asleep;
-    static uint32_t suspended_since, last_key;
+    static bool     asleep, woke_pc;
+    static uint32_t suspended_since, last_key, woke_pc_at;
     bool            suspended = al65_mode() == AL65_MODE_USB && USB_DRIVER.state == USB_SUSPENDED;
 
     if (!suspended) {
@@ -176,6 +202,12 @@ static void usb_suspend_task(void) {
             asleep = false;
             al65_lighting_sleep(false);
         }
+        if (woke_pc && (al65_mode() != AL65_MODE_USB || USB_DRIVER.state != USB_ACTIVE)) {
+            woke_pc = false;
+        } else if (woke_pc && timer_elapsed32(woke_pc_at) >= USB_WAKE_INPUT_MS) {
+            woke_pc = false;
+            show_pc_input();
+        }
         return;
     }
     if (!asleep && timer_elapsed32(suspended_since) >= USB_SUSPEND_SETTLE_MS) {
@@ -183,10 +215,15 @@ static void usb_suspend_task(void) {
         last_key = last_matrix_activity_time();
         al65_lighting_sleep(true);
     }
+    if (woke_pc && timer_elapsed32(woke_pc_at) >= USB_WAKE_INPUT_MS) {
+        woke_pc = false; // the bus slept again before it was shown input
+    }
     if (asleep && last_matrix_activity_time() != last_key) {
         last_key = last_matrix_activity_time();
         if (USB_DRIVER.status & USB_STATUS_REMOTE_WAKEUP) {
             usbWakeupHost(&USB_DRIVER);
+            woke_pc    = true;
+            woke_pc_at = timer_read32();
         }
     }
 }
