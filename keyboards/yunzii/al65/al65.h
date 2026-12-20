@@ -8,19 +8,19 @@
 
 /* The layers of the default keymap, as in the vendor firmware. AL_MAC and
  * AL_WIN move the default layer between the two halves (BASE <-> BASE,
- * FROW <-> FROW), so a keymap must keep this order. In the vendor keymap
- * the FROW layers put F1-F12 on the number row and the FN layers are the
- * Fn layers of each; the default keymap here makes FROW the Fn layer
- * (keymaps/default/keymap.c). */
+ * FN <-> FN), and VIA saves the keymap by layer number, so a keymap must
+ * keep this order. Named as Keychron does: FN is the layer Fn holds,
+ * FN2 / FN3 are free. The vendor's names, in the same order: WIN_BASE,
+ * WIN_FROW, WIN_FN, WIN_FROW_FN, then the same for MAC. */
 enum al65_layers {
     WIN_BASE,
-    WIN_FROW,
     WIN_FN,
-    WIN_FROW_FN,
+    WIN_FN2,
+    WIN_FN3,
     MAC_BASE,
-    MAC_FROW,
     MAC_FN,
-    MAC_FROW_FN,
+    MAC_FN2,
+    MAC_FN3,
 };
 
 /* Keyboard keycodes, from QK_KB_0 in the order of the vendor firmware:
