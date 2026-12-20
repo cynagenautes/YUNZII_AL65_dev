@@ -18,7 +18,7 @@
  *     for 3 s once connected
  *   - while connected, five wake-up bytes every 8 s keep the module awake,
  *     for as long as the keyboard would stay awake (10 minutes since the
- *     last key)
+ *     last key, or since sleep.c last saw a key held down)
  *
  * The battery level on Bluetooth is battery_monitor.c's, the sleep modes
  * and their time-outs sleep.c's.
@@ -172,11 +172,13 @@ void module_connection_changed(bool connected) {
     }
 }
 
+/* Counted from where sleep.c counts its 10 minutes: a key, and a key held
+ * down when they ran out (issue #43). */
 static void keepalive_task(void) {
-    static uint32_t last_activity;
+    static uint32_t last_idle_since;
     if (link != LINK_CONNECTED) return;
-    if (last_input_activity_time() != last_activity) {
-        last_activity   = last_input_activity_time();
+    if (al65_idle_since != last_idle_since) {
+        last_idle_since = al65_idle_since;
         keepalives      = 0;
         keepalive_timer = timer_read32();
     }

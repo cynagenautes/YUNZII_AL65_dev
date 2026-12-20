@@ -13,6 +13,8 @@
 #   bt-idle-sleep  Bluetooth, connected and idle: first-level sleep (STOP
 #         mode, module left on); a key press wakes it; idle again, the RTC
 #         alarm wakes it instead and it goes on to the second-level sleep
+#   bt-hold-idle  Bluetooth, connected, A held down while the idle limit
+#         passes: no sleep, and its release is sent (issue #43)
 #   boot  USB switch position: the firmware boots without a fault, and
 #         pressing / releasing A sends a keyboard report with A, then an
 #         empty one (the reports the firmware hands to the host driver; USB
@@ -346,5 +348,35 @@ sysbus.nvic OnGPIO 41 true
 sysbus.nvic OnGPIO 41 false
 emulation RunFor \"1\"" \
     "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $wake_up $(start_cmd 1) $nkro_a $nkro_none | $wake_up $module_stop" false true
+
+# Bluetooth, connected, A held down while the idle limit passes (issue #43).
+# QMK's activity time only moves when the matrix changes, so the firmware has
+# to look at the matrix itself, as the vendor's did. One phase each:
+#   - A pressed: sent
+#   - the idle limit passes with A still down: no sleep, nothing sent
+#   - A released: sent. Asleep, the release would be taken for a bounce and
+#     the host would keep A pressed until the next key
+#   - idle with no key down: first-level sleep as before, and A wakes it
+run bt-hold-idle "
+emulation RunFor \"1.5\"
+$(module_says 55 03 00 01 00)
+emulation RunFor \"0.5\"
+phase
+sysbus.gpioPortA.keyA Press
+emulation RunFor \"0.3\"
+phase
+$idle_10min
+emulation RunFor \"0.5\"
+phase
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"0.5\"
+phase
+$idle_10min
+emulation RunFor \"0.5\"
+sysbus.gpioPortA.keyA Press
+emulation RunFor \"0.1\"
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"1\"" \
+    "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $nkro_a | | $nkro_none | $wake_up $(start_cmd 1) $nkro_a $nkro_none" false true
 
 exit $fail

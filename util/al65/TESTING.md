@@ -109,6 +109,10 @@ firmware sends them):
   module left on. Pressing A wakes it and A is sent. Idle again, the RTC alarm
   interrupt wakes it instead (raised by hand, the RTC is not modelled): the
   firmware goes on to the second-level sleep and stops the module
+- `bt-hold-idle`: Bluetooth, connected, A held down while the idle limit
+  passes: no sleep, and the release of A is sent (the vendor firmware looked
+  at the matrix; QMK's activity time only moves when the matrix changes,
+  #43). Idle with no key down, it sleeps as before
 
 `SCENARIOS="boot usb"` runs only those. CI runs them all on the port
 (`RENODE_SCENARIOS` in the workflow): since stage 4 it does what the vendor
