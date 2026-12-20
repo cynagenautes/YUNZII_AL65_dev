@@ -83,6 +83,8 @@ USB. `run.sh` adds what the firmware needs to reach its main loop:
 - key A (matrix [2,1]) wired so it can be pressed from the script, its row
   also to EXTI line 2 (the GPIO model does not pass inputs on to EXTI), so a
   key edge ends STOP mode
+- Q (matrix [1,1]) and Fn (matrix [4,9]) wired the same way: Fn+Q is
+  `AL_BT1`
 
 Scenarios (expected USART1 bytes are spelled out in `run.sh`, as the vendor
 firmware sends them):
@@ -117,6 +119,9 @@ firmware sends them):
 - `usb-low-battery`: USB position, USB power, and the battery reads 0 % at
   boot: no second-level sleep, the keyboard stays on the bus and A is sent
   (#44)
+- `bt-host-key`: Bluetooth, Fn+Q (`AL_BT1`) held 3 s: the pair command.
+  Fn+Q held while the switch goes to USB: the module is stopped and no pair
+  command follows (#45)
 
 `SCENARIOS="boot usb"` runs only those. CI runs them all on the port
 (`RENODE_SCENARIOS` in the workflow): since stage 4 it does what the vendor

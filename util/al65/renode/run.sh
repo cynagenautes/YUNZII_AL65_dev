@@ -17,6 +17,8 @@
 #         passes: no sleep, and its release is sent (issue #43)
 #   usb-low-battery  USB switch position, USB power, the battery reads 0 %
 #         at boot: no sleep, the keyboard stays on the bus (issue #44)
+#   bt-host-key  Bluetooth: Fn+Q held 3 s pairs; Fn+Q held while the switch
+#         goes to USB does not (issue #45)
 #   boot  USB switch position: the firmware boots without a fault, and
 #         pressing / releasing A sends a keyboard report with A, then an
 #         empty one (the reports the firmware hands to the host driver; USB
@@ -102,14 +104,14 @@ sysbus WriteWord $(printf '0x%x' $((p + 4))) 0xF04F
 sysbus WriteWord $(printf '0x%x' $((p + 6))) 0x0300
 # matrix rows PA0-PA4 read high: no key held (ROW2COL, rows are pulled-up inputs)
 sysbus.gpioPortA OnGPIO 0 true
-sysbus.gpioPortA OnGPIO 1 true
 sysbus.gpioPortA OnGPIO 3 true
-sysbus.gpioPortA OnGPIO 4 true
 # Key A = matrix [2,1]: row PA2, column PB2. PA2 = PB2 OR keyA, keyA an inverted
 # button (high while released): PA2 goes low only while the key is held and its
 # column is selected. The GPIO port model does not pass its inputs on to EXTI,
 # so the row is wired to EXTI line 2 as well (AFIO_EXTICR selects port A for
 # it in set_row_and_col_when_sleep()): a key edge ends STOP mode.
+# The same for Q = matrix [1,1] (row PA1, column PB2) and Fn = matrix [4,9]
+# (row PA4, column PB3): Fn+Q is AL_BT1.
 machine LoadPlatformDescriptionFromString """
 keyA: Miscellaneous.Button @ gpioPortA 2
     invert: true
@@ -117,10 +119,25 @@ keyA: Miscellaneous.Button @ gpioPortA 2
 orA2: Miscellaneous.CombinedInput @ none
     numberOfInputs: 2
     -> gpioPortA@2 | exti@2
+keyQ: Miscellaneous.Button @ gpioPortA 1
+    invert: true
+    -> orA1@1
+orA1: Miscellaneous.CombinedInput @ none
+    numberOfInputs: 2
+    -> gpioPortA@1 | exti@1
+keyFn: Miscellaneous.Button @ gpioPortA 4
+    invert: true
+    -> orA4@1
+orA4: Miscellaneous.CombinedInput @ none
+    numberOfInputs: 2
+    -> gpioPortA@4 | exti@4
 gpioPortB:
-    2 -> orA2@0
+    2 -> orA2@0 | orA1@0
+    3 -> orA4@0
 """
 sysbus.gpioPortA.keyA Release
+sysbus.gpioPortA.keyQ Release
+sysbus.gpioPortA.keyFn Release
 # mode switch: BT_MODE (PC15) low = Bluetooth, PRF_MODE (PC14) low = 2.4G, both high = USB
 sysbus.gpioPortC OnGPIO 15 $2
 sysbus.gpioPortC OnGPIO 14 $3
@@ -396,5 +413,41 @@ sysbus.gpioPortA.keyA Press
 emulation RunFor "0.3"
 sysbus.gpioPortA.keyA Release
 emulation RunFor "0.3"' "$wake_up $module_stop |" true true
+
+# Bluetooth, the host key Fn+Q (AL_BT1, already the host). One phase each:
+#   - held for 3 s: pair command, twice
+#   - the module reports connected again; Fn+Q pressed, and half a second
+#     later the switch goes to USB: the module is stopped
+#   - the keys released: nothing. The long press was for the mode left; it
+#     used to pair 3 s after the press, in USB mode (issue #45)
+module_pair="55 03 00 01 01"
+run bt-host-key "
+emulation RunFor \"1.5\"
+$(module_says 55 03 00 01 00)
+emulation RunFor \"0.5\"
+phase
+sysbus.gpioPortA.keyFn Press
+emulation RunFor \"0.1\"
+sysbus.gpioPortA.keyQ Press
+emulation RunFor \"3.2\"
+sysbus.gpioPortA.keyQ Release
+emulation RunFor \"0.1\"
+sysbus.gpioPortA.keyFn Release
+emulation RunFor \"0.5\"
+phase
+$(module_says 55 03 00 01 00)
+emulation RunFor \"0.2\"
+sysbus.gpioPortA.keyFn Press
+emulation RunFor \"0.1\"
+sysbus.gpioPortA.keyQ Press
+emulation RunFor \"0.5\"
+sysbus.gpioPortC OnGPIO 15 true
+emulation RunFor \"0.5\"
+phase
+sysbus.gpioPortA.keyQ Release
+emulation RunFor \"0.1\"
+sysbus.gpioPortA.keyFn Release
+emulation RunFor \"2.5\"" \
+    "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $wake_up $module_pair $module_pair | $wake_up $module_stop |" false true
 
 exit $fail
