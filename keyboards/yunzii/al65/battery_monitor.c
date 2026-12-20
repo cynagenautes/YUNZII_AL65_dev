@@ -75,6 +75,10 @@ void battery_driver_init(void) {
     gpio_set_pin_input(PLUG_IN_PIN);
     adcStart(&ADCD1, NULL);
     battery_charge_init(&charge);
+    /* The charge state before the first reading, as the vendor's loop_10Hz()
+     * has it: with USB power it is "charging" from the start, and an empty
+     * battery on the cable does not send the keyboard to sleep (issue #44). */
+    battery_charge_update(&charge, plugged(), value);
 }
 
 uint8_t battery_driver_sample_percent(void) {
@@ -95,9 +99,11 @@ battery_charge_t al65_battery_charge(void) {
     return charge.state;
 }
 
-/* 0 % and not charging, from a real reading (a failed one leaves it 0) */
+/* 0 % and not charging, from a real reading (a failed one leaves it 0).
+ * Never with USB power: the charge state follows the cable 100 ms late at
+ * the most, and sleep.c would take the keyboard off the bus (issue #44). */
 bool al65_battery_empty(void) {
-    return value > 0 && level.shown == 0 && charge.state == BATTERY_NOT_CHARGING;
+    return value > 0 && level.shown == 0 && charge.state == BATTERY_NOT_CHARGING && !plugged();
 }
 
 bool al65_battery_low(void) {

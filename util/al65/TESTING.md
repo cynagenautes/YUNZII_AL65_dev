@@ -65,7 +65,8 @@ USB. `run.sh` adds what the firmware needs to reach its main loop:
 
 - `models/rcc_cfgr.py`: clock switch status follows the switch request
 - `models/dwt.py`: a cycle counter for ChibiOS polled delays (`wait_us`)
-- `models/adc.py`: ADC1 with fixed readings (battery about 3.9 V, 76 %),
+- `models/adc.py`: ADC1 with fixed readings (battery about 3.9 V, 76 %;
+  a scenario can set another one, see the top of the file),
   read polled (the vendor firmware) or through DMA (ChibiOS' ADC driver, the
   port): then the model writes the readings to the memory DMA1 channel 1
   points at, sets its flags and raises its interrupt
@@ -113,6 +114,9 @@ firmware sends them):
   passes: no sleep, and the release of A is sent (the vendor firmware looked
   at the matrix; QMK's activity time only moves when the matrix changes,
   #43). Idle with no key down, it sleeps as before
+- `usb-low-battery`: USB position, USB power, and the battery reads 0 % at
+  boot: no second-level sleep, the keyboard stays on the bus and A is sent
+  (#44)
 
 `SCENARIOS="boot usb"` runs only those. CI runs them all on the port
 (`RENODE_SCENARIOS` in the workflow): since stage 4 it does what the vendor

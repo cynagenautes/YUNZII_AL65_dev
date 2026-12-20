@@ -15,6 +15,8 @@
 #         alarm wakes it instead and it goes on to the second-level sleep
 #   bt-hold-idle  Bluetooth, connected, A held down while the idle limit
 #         passes: no sleep, and its release is sent (issue #43)
+#   usb-low-battery  USB switch position, USB power, the battery reads 0 %
+#         at boot: no sleep, the keyboard stays on the bus (issue #44)
 #   boot  USB switch position: the firmware boots without a fault, and
 #         pressing / releasing A sends a keyboard report with A, then an
 #         empty one (the reports the firmware hands to the host driver; USB
@@ -378,5 +380,21 @@ emulation RunFor \"0.1\"
 sysbus.gpioPortA.keyA Release
 emulation RunFor \"1\"" \
     "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $nkro_a | | $nkro_none | $wake_up $(start_cmd 1) $nkro_a $nkro_none" false true
+
+# USB switch position with USB power (B9 high), and the battery reads 0 % at
+# boot (issue #44): the charge state has to be known before the first
+# reading, or "0 % and not charging" sends the keyboard to the second-level
+# sleep, off the bus, until a key is pressed. Then A would wake it and the
+# module would be stopped a second time: nothing may be sent in the second
+# phase.
+reports="nkro 00 10 $(zeros 15) | nkro 00 $(zeros 16)" run usb-low-battery '
+sysbus WriteDoubleWord 0x400127FC 2617
+sysbus.gpioPortB OnGPIO 9 true
+emulation RunFor "1.5"
+phase
+sysbus.gpioPortA.keyA Press
+emulation RunFor "0.3"
+sysbus.gpioPortA.keyA Release
+emulation RunFor "0.3"' "$wake_up $module_stop |" true true
 
 exit $fail
