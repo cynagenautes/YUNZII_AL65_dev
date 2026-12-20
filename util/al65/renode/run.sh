@@ -20,6 +20,7 @@
 #         at boot: no sleep, the keyboard stays on the bus (issue #44)
 #   bt-host-key  Bluetooth: Fn+Q held 3 s pairs; Fn+Q held while the switch
 #         goes to USB does not (issue #45)
+#   bt-host-key-late  the same, the switch moved just before the 3 s are up
 #   boot  USB switch position: the firmware boots without a fault, and
 #         pressing / releasing A sends a keyboard report with A, then an
 #         empty one (the reports the firmware hands to the host driver; USB
@@ -454,5 +455,27 @@ emulation RunFor \"0.1\"
 sysbus.gpioPortA.keyFn Release
 emulation RunFor \"2.5\"" \
     "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $wake_up $module_pair $module_pair | $wake_up $module_stop |" false true
+
+# Bluetooth, Fn+Q pressed, and the switch goes to USB 10 ms before the 3 s
+# of the long press are up. The switch only counts once it has held for
+# 20 ms, so the long press ran out in Bluetooth mode still: the module was
+# told to pair and then stopped. A long press now waits while the switch
+# says another mode than the one it was pressed in: stopped, nothing else.
+run bt-host-key-late "
+emulation RunFor \"1.5\"
+$(module_says 55 03 00 01 00)
+emulation RunFor \"0.5\"
+phase
+sysbus.gpioPortA.keyFn Press
+emulation RunFor \"0.1\"
+sysbus.gpioPortA.keyQ Press
+emulation RunFor \"2.99\"
+sysbus.gpioPortC OnGPIO 15 true
+emulation RunFor \"0.5\"
+sysbus.gpioPortA.keyQ Release
+emulation RunFor \"0.1\"
+sysbus.gpioPortA.keyFn Release
+emulation RunFor \"0.5\"" \
+    "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $wake_up $module_stop" false true
 
 exit $fail

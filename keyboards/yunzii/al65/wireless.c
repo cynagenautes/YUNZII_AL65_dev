@@ -236,11 +236,18 @@ bool al65_wireless_key(uint16_t keycode, bool pressed) {
 }
 
 static void long_press_task(void) {
-    if (held_key && timer_elapsed32(held_since) >= LONG_PRESS_MS) {
-        module_pair(held_key == AL_24G ? MODULE_24G : MODULE_BT1 + (held_key - AL_BT1));
-        set_link(LINK_PAIRING);
-        held_key = 0;
+    if (!held_key || timer_elapsed32(held_since) < LONG_PRESS_MS) {
+        return;
     }
+    /* The switch has moved and not yet held for SWITCH_SETTLE_MS: not in
+     * the mode that is about to be left. enter_mode() forgets the key, or
+     * the switch comes back (issue #45). Read only once the 3 s are up. */
+    if (read_switch() != mode) {
+        return;
+    }
+    module_pair(held_key == AL_24G ? MODULE_24G : MODULE_BT1 + (held_key - AL_BT1));
+    set_link(LINK_PAIRING);
+    held_key = 0;
 }
 
 /* ---- The host key's LED ---- */
