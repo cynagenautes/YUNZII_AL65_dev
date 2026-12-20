@@ -20,18 +20,24 @@
  * the keys every 16 ms, the underglow at its effect's own pace (20 ms for
  * the default rainbow swirl). The vendor firmware sent the underglow only
  * with the keys, so it showed at 16 / 32 ms steps; here each part shows
- * when it is drawn. While RGB Matrix draws nothing (key lighting off), a
- * frame goes every 16 ms instead, for the indicators.
+ * when it is drawn. When neither has drawn for two key frames (32 ms: the
+ * key lighting off, the underglow still), a frame goes anyway, for the
+ * indicators. That goes by the time alone, not by what QMK says it is
+ * drawing; one key frame would not do, the next is due just then and both
+ * would be sent.
  *
  * Looking for changes saved nothing: the CPU does not sleep between passes
  * of the main loop, and the WS2812 driver streams its buffer to the chain
  * all the time (circular DMA), however often it is rewritten. Comparing
  * on every pass cost more than the frames it spared.
  *
- * RGB Matrix draws a frame over several passes of the main loop, so it
- * draws into keys_drawing and a finished frame is copied to keys: a frame
- * sent while the keys are half drawn (for the underglow) shows the last
- * whole one. rgblight draws a whole frame in one call.
+ * Each draws into its own buffer (keys_drawing, underglow_drawing), and a
+ * finished frame is copied to the one frames are made from (keys,
+ * underglow). RGB Matrix draws a frame over several passes of the main
+ * loop: a frame sent meanwhile, for the underglow, shows the last whole
+ * key frame, not a half-drawn one. rgblight draws a frame in one call
+ * today; the underglow is kept the same way so that this does not rest on
+ * it.
  *
  * When it is all dark, the LED power (A7) is switched off.
  */
@@ -70,11 +76,12 @@ typedef struct {
 
 static pixel_t  keys_drawing[KEY_LEDS]; // RGB Matrix draws here
 static pixel_t  keys[KEY_LEDS];         // its last finished frame
-static pixel_t  underglow[UNDERGLOW_LEDS];
+static pixel_t  underglow_drawing[UNDERGLOW_LEDS]; // rgblight draws here
+static pixel_t  underglow[UNDERGLOW_LEDS];         // its last finished frame
 static bool     frame_due = true; // a part finished drawing: send a frame
 static uint16_t last_frame;
 
-#define FRAME_TICK_MS RGB_MATRIX_LED_FLUSH_LIMIT // while RGB Matrix draws nothing
+#define FRAME_IDLE_MS (2 * RGB_MATRIX_LED_FLUSH_LIMIT) // nothing drawn for that long: send a frame anyway
 
 bool    al65_led_white;
 uint8_t al65_led_reset_flash = AL65_RESET_FLASH_NONE;
@@ -123,17 +130,18 @@ static void underglow_init(void) {}
 
 static void underglow_set_color(int index, uint8_t r, uint8_t g, uint8_t b) {
     if (index >= 0 && index < UNDERGLOW_LEDS) {
-        set_pixel(&underglow[index], r, g, b);
+        set_pixel(&underglow_drawing[index], r, g, b);
     }
 }
 
 static void underglow_set_color_all(uint8_t r, uint8_t g, uint8_t b) {
     for (int i = 0; i < UNDERGLOW_LEDS; i++) {
-        set_pixel(&underglow[i], r, g, b);
+        set_pixel(&underglow_drawing[i], r, g, b);
     }
 }
 
 static void underglow_flush(void) {
+    memcpy(underglow, underglow_drawing, sizeof(underglow));
     frame_due = true;
 }
 
@@ -246,13 +254,8 @@ static void send_frame(const overlay_t *o) {
     gpio_write_pin(LED_POWER_PIN, lit);
 }
 
-/* RGB Matrix draws a frame every 16 ms while the key lighting is on. */
-static bool keys_drawn(void) {
-    return rgb_matrix_is_enabled() && !rgb_matrix_get_suspend_state();
-}
-
 void al65_lighting_task(void) {
-    if (frame_due || (timer_elapsed(last_frame) >= FRAME_TICK_MS && !keys_drawn())) {
+    if (frame_due || timer_elapsed(last_frame) >= FRAME_IDLE_MS) {
         frame_due   = false;
         last_frame  = timer_read();
         overlay_t o = current_overlay();

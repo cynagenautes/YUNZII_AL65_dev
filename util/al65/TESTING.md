@@ -96,14 +96,18 @@ firmware sends them):
   vendor's mapping of the end of the strip) and the LED power (A7) is on
 - `leds-timing` (the port only, #39): at half the CPU speed, so that RGB
   Matrix needs more than a millisecond to draw the keys over several passes
-  of the main loop. From 1 s to 1.3 s after boot the underglow (rainbow
-  swirl) changes every 20 ms, as its effect says (the vendor firmware showed
-  it at 16 / 32 ms steps, with the keys). Then the underglow animation is
-  moved 1 ms earlier every 0.1 s, eight times, so its frames meet the key
-  drawing at every phase: the keys in every frame must be the last key frame
-  RGB Matrix finished, never a half-drawn one. The hooks log each frame with
-  the instructions executed so far (the time) and each finished key frame
-  (`keys_flush`)
+  of the main loop. For 0.3 s the underglow (rainbow swirl) changes every
+  20 ms, as its effect says (the vendor firmware showed it at 16 / 32 ms
+  steps, with the keys). Then the underglow animation is moved 1 ms earlier
+  every 0.1 s, eight times, so its frames meet the key drawing at every
+  phase: the keys in every frame must be the last key frame RGB Matrix
+  finished, never a half-drawn one
+- `leds-idle` (the port only, #39): the settings are changed in the
+  firmware's memory. With the underglow animation stopped only RGB Matrix
+  draws: one frame per key frame, 16 ms apart, none in between. With the key
+  lighting off as well nothing draws: a frame still goes every 32 ms, and
+  after AL_WHTE is switched on (`al65_led_white`) the last frame is all
+  white, with the LED power on
 - `bt`: BT switch position: 60 wake-up bytes and the "YUNZII AL65 BT1" start
   command twice; after the module reports "connected", the battery frame
   (`55 02 09 4C`), then an NKRO frame with A pressed and one with nothing
@@ -120,6 +124,12 @@ firmware sends them):
   module left on. Pressing A wakes it and A is sent. Idle again, the RTC alarm
   interrupt wakes it instead (raised by hand, the RTC is not modelled): the
   firmware goes on to the second-level sleep and stops the module
+
+The LED scenarios take their times from the instructions executed, which
+the hooks log with each frame (and with each key frame RGB Matrix finishes,
+`keys_flush`). That clock runs behind the emulation's, the CPU waits while
+booting, so the scenarios log a mark with the same count at each step and
+the checks go by the marks.
 
 `SCENARIOS="boot usb"` runs only those. CI runs them all on the port
 (`RENODE_SCENARIOS` in the workflow): since stage 4 it does what the vendor

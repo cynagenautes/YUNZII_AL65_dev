@@ -25,6 +25,9 @@
 #         pace (20 ms steps, not the 16 / 32 ms of the vendor firmware), and
 #         no frame carries half-drawn keys (at half the CPU speed, with the
 #         underglow moved against the key drawing through every phase)
+#   leds-idle  the port only: with the underglow still, one frame per key
+#         frame (16 ms); with the key lighting off as well, a frame every
+#         32 ms all the same, which shows an indicator switched on then
 #
 # The expected output is what the vendor firmware (keyboards/smart_kb16) does.
 # The port to current QMK (keyboards/yunzii/al65, issue #13) is checked
@@ -186,41 +189,83 @@ leds_check() { # $1 log; prints what is wrong, nothing if all is well
         }'
 }
 
-# leds-timing: the frames and finished key frames logged, in order, at
-# LEDS_TIMING_MIPS (instructions to milliseconds). The underglow steps are
-# checked from 1 s to 1.3 s, before the scenario starts moving its animation.
+# The LED scenarios below turn the instructions executed, logged with each
+# frame, into milliseconds (at the scenario's MIPS). That clock runs behind
+# the emulation's (the CPU waits while booting), so a scenario marks its
+# steps in the log with the same count ("MARK <name> <instructions>") and
+# the checks go by those.
+mark() { echo "python \"print('MARK $1 %d' % self.Machine['sysbus.cpu'].ExecutedInstructions)\""; }
+led_events() { grep -o 'MARK [a-z_]* [0-9]*\|FRAME [01] [0-9]* [0-9a-f]*\|KEYS [0-9]* [0-9a-f]*' "$1"; }
+
+# leds-timing: the underglow steps are checked from the mark "steady" to
+# the mark "shift" (where the scenario starts moving its animation), the
+# keys of every frame from "steady" on.
 LEDS_TIMING_MIPS=36
 leds_timing_check() { # $1 log; prints what is wrong, nothing if all is well
-    grep -o 'FRAME [01] [0-9]* [0-9a-f]*\|KEYS [0-9]* [0-9a-f]*' "$1" | awk -v mips=$LEDS_TIMING_MIPS '
+    led_events "$1" | awk -v mips=$LEDS_TIMING_MIPS '
         function rgb(hex, i) { # LED i of a frame (green, red, blue) as red, green, blue
             return substr(hex, i * 6 + 3, 2) substr(hex, i * 6 + 1, 2) substr(hex, i * 6 + 5, 2)
         }
-        $1 == "KEYS" { keys = $3; next }
-        $1 == "FRAME" {
-            t = $3 / (mips * 1000); frames++
-            if (t < 1000) next # booting
-            # the keys of the frame are the last key frame RGB Matrix finished
-            # (LED 0, the space bar, also shows the charge state: left out)
-            if (keys != "") {
-                for (i = 1; i < 68; i++) if (rgb($4, i) != substr(keys, i * 6 + 1, 6)) { torn++; break }
-            }
-            under = substr($4, 68 * 6 + 1, 80 * 6)
-            if (prev_under != "" && under != prev_under && t < 1300) {
-                if (last_change != "") {
-                    d = t - last_change
-                    if (d < 18 || d > 22) bad = bad sprintf(" %.1f", d)
-                    steps++
-                }
-                last_change = t
-            }
-            prev_under = under
-        }
+        $1 == "MARK" { m[$2] = $3; next }
+        { kind[++n] = $1; at[n] = $1 == "FRAME" ? $3 : $2; hex[n] = $1 == "FRAME" ? $4 : $3 }
         END {
+            if (!("steady" in m) || !("shift" in m)) { print "marks missing in the log"; exit }
+            for (e = 1; e <= n; e++) {
+                if (kind[e] == "KEYS") { keys = hex[e]; continue }
+                frames++
+                if (at[e] < m["steady"]) continue
+                # the keys of the frame are the last key frame RGB Matrix finished
+                # (LED 0, the space bar, also shows the charge state: left out)
+                if (keys != "") {
+                    for (i = 1; i < 68; i++) if (rgb(hex[e], i) != substr(keys, i * 6 + 1, 6)) { torn++; break }
+                }
+                under = substr(hex[e], 68 * 6 + 1, 80 * 6)
+                if (prev_under != "" && under != prev_under && at[e] < m["shift"]) {
+                    if (last_change != "") {
+                        d = (at[e] - last_change) / (mips * 1000)
+                        if (d < 18 || d > 22) bad = bad sprintf(" %.1f", d)
+                        steps++
+                    }
+                    last_change = at[e]
+                }
+                prev_under = under
+            }
             if (!frames) { print "no LED frame sent"; exit }
             if (keys == "") print "no key frame finished (keys_flush / keys_drawing not found?)"
             if (steps < 10) print "the underglow changed " steps + 0 " times only"
             if (bad != "") print "underglow steps of" bad " ms, not 20"
             if (torn) print torn " frames with half-drawn keys"
+        }'
+}
+
+# leds-idle: from the mark "keys" to "keys_end" only RGB Matrix draws (a
+# frame every 16 ms, none in between); from "idle" to "idle_end" nothing
+# does (a frame every 32 ms); the last frame is AL_WHTE's.
+LEDS_IDLE_MIPS=72
+leds_idle_check() { # $1 log; prints what is wrong, nothing if all is well
+    led_events "$1" | awk -v mips=$LEDS_IDLE_MIPS '
+        function gaps(from, to, lo, hi, what,    e, last, d, count, bad) {
+            if (!(from in m) || !(to in m)) { print "marks missing in the log"; return }
+            for (e = 1; e <= n; e++) {
+                if (at[e] < m[from] || at[e] >= m[to]) continue
+                if (last != "") {
+                    d = (at[e] - last) / (mips * 1000); count++
+                    if (d < lo || d > hi) bad = bad sprintf(" %.1f", d)
+                }
+                last = at[e]
+            }
+            if (count < 6) print count + 0 " frames only while " what
+            if (bad != "") print "frames" bad " ms apart while " what
+        }
+        $1 == "MARK" { m[$2] = $3; next }
+        $1 == "FRAME" { at[++n] = $3; pwr = $2; hex = $4 }
+        END {
+            if (!n) { print "no LED frame sent"; exit }
+            gaps("keys", "keys_end", 14, 18.5, "the keys alone are drawn (16 ms)")
+            gaps("idle", "idle_end", 31, 35, "nothing is drawn (32 ms)")
+            for (i = 0; i < 68; i++) if (substr(hex, i * 6 + 1, 6) != "3c3c3c") { print "key LED " i " not white (60) in the last frame"; break }
+            for (i = 68; i < 153; i++) if (substr(hex, i * 6 + 1, 6) != "1c1c1c") { print "underglow LED " i - 68 " not white (28) in the last frame"; break }
+            if (pwr != 1) print "LED power (A7) off"
         }'
 }
 
@@ -280,6 +325,9 @@ run() {
     elif [ -n "${leds_timing:-}" ] && [ -n "$(leds_timing_check "$WORK/$name.log")" ]; then
         echo "FAIL $name: LED frames: $(leds_timing_check "$WORK/$name.log" | paste -sd';' | sed 's/;/; /g')"
         fail=1
+    elif [ -n "${leds_idle:-}" ] && [ -n "$(leds_idle_check "$WORK/$name.log")" ]; then
+        echo "FAIL $name: LED frames: $(leds_idle_check "$WORK/$name.log" | paste -sd';' | sed 's/;/; /g')"
+        fail=1
     elif [ -n "${reports+x}" ] && [ "$got_reports" != "$exp_reports" ]; then
         echo "FAIL $name: keyboard reports differ"
         echo "  got:      $got_reports"
@@ -308,8 +356,8 @@ leds=1 run leds 'emulation RunFor "1"' - true true
 
 # USB position, the default effects, the CPU at half speed so that RGB Matrix
 # takes more than a millisecond to draw the keys (over several passes of the
-# main loop). For 0.3 s after boot the underglow (rainbow swirl, 20 ms)
-# changes every 20 ms. Then the underglow animation is moved 1 ms earlier
+# main loop). For 0.3 s the underglow (rainbow swirl, 20 ms) changes every
+# 20 ms. Then the underglow animation is moved 1 ms earlier
 # every 0.1 s (its last_timer, the first field of animation_status): over
 # the 8 steps its frames are sent at every point of the key drawing, and
 # none may carry half-drawn keys.
@@ -317,8 +365,38 @@ anim=$("$NM" "$ELF" | awk '$3 == "animation_status" {print "0x"$1}' | head -1)
 shift_underglow="python \"b = self.Machine.SystemBus; b.WriteWord(${anim:-0}, (b.ReadWord(${anim:-0}) - 1) & 0xFFFF)\""
 leds_timing=1 run leds-timing "
 cpu PerformanceInMips $LEDS_TIMING_MIPS
-emulation RunFor \"1.3\"
+emulation RunFor \"1\"
+$(mark steady)
+emulation RunFor \"0.3\"
+$(mark shift)
 $(for i in $(seq 8); do echo "$shift_underglow"; echo 'emulation RunFor "0.1"'; done)" - true true
+
+# USB position. The settings are changed in the firmware's memory, as its
+# keys would: the underglow animation stopped (rgblight_status.timer_enabled,
+# its second byte), so only RGB Matrix draws: a frame per key frame. Then the
+# key lighting off too (rgb_matrix_config.enable, the low two bits): nothing
+# draws, and a frame still goes every 32 ms. Then AL_WHTE (al65_led_white),
+# an indicator: the next frame is all white.
+sym_addr() { "$NM" "$ELF" | awk -v s="$1" '$3 == s {print "0x"$1}' | head -1; }
+poke() { # $1 symbol, $2 offset, $3 Python expression of the byte v
+    local a; a=$(sym_addr "$1")
+    echo "python \"b = self.Machine.SystemBus; v = b.ReadByte($((${a:-0} + $2))); b.WriteByte($((${a:-0} + $2)), $3)\""
+}
+leds_idle=1 run leds-idle "
+cpu PerformanceInMips $LEDS_IDLE_MIPS
+emulation RunFor \"1\"
+$(poke rgblight_status 1 0)
+emulation RunFor \"0.05\"
+$(mark keys)
+emulation RunFor \"0.25\"
+$(mark keys_end)
+$(poke rgb_matrix_config 0 'v & 0xFC')
+emulation RunFor \"0.1\"
+$(mark idle)
+emulation RunFor \"0.3\"
+$(mark idle_end)
+$(poke al65_led_white 0 1)
+emulation RunFor \"0.1\"" - true true
 
 reports="nkro 00 10 $(zeros 15) | nkro 00 $(zeros 16)" run boot '
 emulation RunFor "1.5"
