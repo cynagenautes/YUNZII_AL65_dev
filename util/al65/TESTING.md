@@ -93,7 +93,18 @@ firmware sends them):
 - `leds` (the port only, it hooks its WS2812 driver): a second after boot,
   the last frame sent to the LED chain has key and underglow LEDs lit by the
   default effects, LEDs 148-152 copy underglow LEDs 27, 26, 25, 24, 24 (the
-  vendor's mapping of the end of the strip) and the LED power (A7) is on- `bt`: BT switch position: 60 wake-up bytes and the "YUNZII AL65 BT1" start
+  vendor's mapping of the end of the strip) and the LED power (A7) is on
+- `leds-timing` (the port only, #39): at half the CPU speed, so that RGB
+  Matrix needs more than a millisecond to draw the keys over several passes
+  of the main loop. From 1 s to 1.3 s after boot the underglow (rainbow
+  swirl) changes every 20 ms, as its effect says (the vendor firmware showed
+  it at 16 / 32 ms steps, with the keys). Then the underglow animation is
+  moved 1 ms earlier every 0.1 s, eight times, so its frames meet the key
+  drawing at every phase: the keys in every frame must be the last key frame
+  RGB Matrix finished, never a half-drawn one. The hooks log each frame with
+  the instructions executed so far (the time) and each finished key frame
+  (`keys_flush`)
+- `bt`: BT switch position: 60 wake-up bytes and the "YUNZII AL65 BT1" start
   command twice; after the module reports "connected", the battery frame
   (`55 02 09 4C`), then an NKRO frame with A pressed and one with nothing
 - `24g`: 2.4G switch position: start command for mode 4

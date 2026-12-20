@@ -21,6 +21,10 @@
 #         the LED chain has key and underglow LEDs lit by the default
 #         effects, its last five LEDs copy underglow LEDs 27, 26, 25, 24, 24
 #         (the vendor's mapping), and the LED power (A7) is on
+#   leds-timing  the port only: the underglow shows at its effect's own
+#         pace (20 ms steps, not the 16 / 32 ms of the vendor firmware), and
+#         no frame carries half-drawn keys (at half the CPU speed, with the
+#         underglow moved against the key drawing through every phase)
 #
 # The expected output is what the vendor firmware (keyboards/smart_kb16) does.
 # The port to current QMK (keyboards/yunzii/al65, issue #13) is checked
@@ -144,20 +148,29 @@ report_hook() { # $1 tag, $2 symbol, $3 first byte logged, $4 bytes logged
 report_hooks="$(report_hook kbd host_keyboard_send 0 8; report_hook nkro host_nkro_send 1 17)"
 
 # The LED frame (port only): on each ws2812_flush, A7 (GPIOA_ODR bit 7, LED
-# power) and the colour array, logged as "FRAME <A7> <hex>".
+# power), the instructions executed so far (the time) and the colour array
+# (green, red, blue per LED), logged as "FRAME <A7> <instructions> <hex>".
+# And each key frame RGB Matrix finishes (keys_flush, the colours it drew in
+# keys_drawing: red, green, blue), as "KEYS <instructions> <hex>". Builds
+# from before issue #39 drew straight into keys.
 frame_hook() {
-    local flush leds size
+    local flush leds size keys_flush keys keys_size
     flush=$("$NM" "$ELF" | awk '$3 == "ws2812_flush" {print $1}')
     read -r leds size < <("$NM" -S "$ELF" | awk '$4 == "ws2812_leds" {print $1, $2}')
     [ -n "$flush" ] && [ -n "$leds" ] || return 0
-    echo "cpu AddHook 0x$flush \"self.Log(LogLevel.Error, 'FRAME %d ' % ((self.Bus.ReadDoubleWord(0x4001080C) >> 7) & 1) + ''.join('%02x' % self.Bus.ReadByte(0x$leds + i) for i in range(0x$size)))\""
+    echo "cpu AddHook 0x$flush \"self.Log(LogLevel.Error, 'FRAME %d %d ' % ((self.Bus.ReadDoubleWord(0x4001080C) >> 7) & 1, self.ExecutedInstructions) + ''.join('%02x' % self.Bus.ReadByte(0x$leds + i) for i in range(0x$size)))\""
+    keys_flush=$("$NM" "$ELF" | awk '$3 == "keys_flush" {print $1}')
+    read -r keys keys_size < <("$NM" -S "$ELF" | awk '$4 == "keys_drawing" {print $1, $2}')
+    [ -n "$keys" ] || read -r keys keys_size < <("$NM" -S "$ELF" | awk '$4 == "keys" {print $1, $2}')
+    [ -n "$keys_flush" ] && [ -n "$keys" ] || return 0
+    echo "cpu AddHook 0x$keys_flush \"self.Log(LogLevel.Error, 'KEYS %d ' % self.ExecutedInstructions + ''.join('%02x' % self.Bus.ReadByte(0x$keys + i) for i in range(0x$keys_size)))\""
 }
 report_hooks+=$'\n'"$(frame_hook)"
 
 # leds: the last frame logged. 153 LEDs of 3 bytes: keys 0-67, underglow 68-152.
 leds_check() { # $1 log; prints what is wrong, nothing if all is well
     grep -o 'FRAME .*' "$1" | tail -1 | awk '
-        { pwr = $2; hex = $3 }
+        { pwr = $2; hex = $4 }
         END {
             if (hex == "") { print "no LED frame sent"; exit }
             n = length(hex) / 6
@@ -170,6 +183,44 @@ leds_check() { # $1 log; prints what is wrong, nothing if all is well
             split("27 26 25 24 24", tail, " ")
             for (j = 1; j <= 5; j++) if (led[147 + j] != led[68 + tail[j]]) print "LED " 147 + j " is not a copy of underglow LED " tail[j]
             if (pwr != 1) print "LED power (A7) off"
+        }'
+}
+
+# leds-timing: the frames and finished key frames logged, in order, at
+# LEDS_TIMING_MIPS (instructions to milliseconds). The underglow steps are
+# checked from 1 s to 1.3 s, before the scenario starts moving its animation.
+LEDS_TIMING_MIPS=36
+leds_timing_check() { # $1 log; prints what is wrong, nothing if all is well
+    grep -o 'FRAME [01] [0-9]* [0-9a-f]*\|KEYS [0-9]* [0-9a-f]*' "$1" | awk -v mips=$LEDS_TIMING_MIPS '
+        function rgb(hex, i) { # LED i of a frame (green, red, blue) as red, green, blue
+            return substr(hex, i * 6 + 3, 2) substr(hex, i * 6 + 1, 2) substr(hex, i * 6 + 5, 2)
+        }
+        $1 == "KEYS" { keys = $3; next }
+        $1 == "FRAME" {
+            t = $3 / (mips * 1000); frames++
+            if (t < 1000) next # booting
+            # the keys of the frame are the last key frame RGB Matrix finished
+            # (LED 0, the space bar, also shows the charge state: left out)
+            if (keys != "") {
+                for (i = 1; i < 68; i++) if (rgb($4, i) != substr(keys, i * 6 + 1, 6)) { torn++; break }
+            }
+            under = substr($4, 68 * 6 + 1, 80 * 6)
+            if (prev_under != "" && under != prev_under && t < 1300) {
+                if (last_change != "") {
+                    d = t - last_change
+                    if (d < 18 || d > 22) bad = bad sprintf(" %.1f", d)
+                    steps++
+                }
+                last_change = t
+            }
+            prev_under = under
+        }
+        END {
+            if (!frames) { print "no LED frame sent"; exit }
+            if (keys == "") print "no key frame finished (keys_flush / keys_drawing not found?)"
+            if (steps < 10) print "the underglow changed " steps + 0 " times only"
+            if (bad != "") print "underglow steps of" bad " ms, not 20"
+            if (torn) print torn " frames with half-drawn keys"
         }'
 }
 
@@ -226,6 +277,9 @@ run() {
     elif [ -n "${leds:-}" ] && [ -n "$(leds_check "$WORK/$name.log")" ]; then
         echo "FAIL $name: LED frame: $(leds_check "$WORK/$name.log" | paste -sd';' | sed 's/;/; /g')"
         fail=1
+    elif [ -n "${leds_timing:-}" ] && [ -n "$(leds_timing_check "$WORK/$name.log")" ]; then
+        echo "FAIL $name: LED frames: $(leds_timing_check "$WORK/$name.log" | paste -sd';' | sed 's/;/; /g')"
+        fail=1
     elif [ -n "${reports+x}" ] && [ "$got_reports" != "$exp_reports" ]; then
         echo "FAIL $name: keyboard reports differ"
         echo "  got:      $got_reports"
@@ -251,6 +305,20 @@ nkro_none="55 12 06 00 $(zeros 16)"
 # USB position: boot, then A pressed and released. NKRO is on in fresh
 # settings: modifiers, then the key bits (A = usage 4: 0x10 in the first).
 leds=1 run leds 'emulation RunFor "1"' - true true
+
+# USB position, the default effects, the CPU at half speed so that RGB Matrix
+# takes more than a millisecond to draw the keys (over several passes of the
+# main loop). For 0.3 s after boot the underglow (rainbow swirl, 20 ms)
+# changes every 20 ms. Then the underglow animation is moved 1 ms earlier
+# every 0.1 s (its last_timer, the first field of animation_status): over
+# the 8 steps its frames are sent at every point of the key drawing, and
+# none may carry half-drawn keys.
+anim=$("$NM" "$ELF" | awk '$3 == "animation_status" {print "0x"$1}' | head -1)
+shift_underglow="python \"b = self.Machine.SystemBus; b.WriteWord(${anim:-0}, (b.ReadWord(${anim:-0}) - 1) & 0xFFFF)\""
+leds_timing=1 run leds-timing "
+cpu PerformanceInMips $LEDS_TIMING_MIPS
+emulation RunFor \"1.3\"
+$(for i in $(seq 8); do echo "$shift_underglow"; echo 'emulation RunFor "0.1"'; done)" - true true
 
 reports="nkro 00 10 $(zeros 15) | nkro 00 $(zeros 16)" run boot '
 emulation RunFor "1.5"
