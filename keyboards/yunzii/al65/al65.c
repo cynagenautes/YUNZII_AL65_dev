@@ -53,23 +53,23 @@ static void win_lock_enter_win_half(void) {
 
 static bool default_layer_is_mac(void) {
     uint8_t layer = get_highest_layer(default_layer_state);
-    return layer == MAC_BASE || layer == MAC_FROW;
+    return layer == MAC_BASE || layer == MAC_FN;
 }
 
-/* AL_MAC / AL_WIN: BASE <-> BASE and FROW <-> FROW, saved. */
+/* AL_MAC / AL_WIN: BASE <-> BASE and FN <-> FN, saved. */
 static void switch_half(bool to_mac) {
     switch (get_highest_layer(default_layer_state)) {
         case WIN_BASE:
             if (to_mac) set_single_persistent_default_layer(MAC_BASE);
             break;
-        case WIN_FROW:
-            if (to_mac) set_single_persistent_default_layer(MAC_FROW);
+        case WIN_FN:
+            if (to_mac) set_single_persistent_default_layer(MAC_FN);
             break;
         case MAC_BASE:
             if (!to_mac) set_single_persistent_default_layer(WIN_BASE);
             break;
-        case MAC_FROW:
-            if (!to_mac) set_single_persistent_default_layer(WIN_FROW);
+        case MAC_FN:
+            if (!to_mac) set_single_persistent_default_layer(WIN_FN);
             break;
     }
     if (to_mac) {
