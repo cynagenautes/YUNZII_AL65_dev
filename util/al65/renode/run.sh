@@ -177,9 +177,21 @@ frame_hook() {
 }
 report_hooks+=$'\n'"$(frame_hook)"
 
+# What a check of the log finds wrong, on one line; nothing if all is well.
+# A check that does not run to its end (awk stops on an error in its
+# program, or on its input) has found something wrong: its messages and its
+# exit status count, not only what it prints as findings. The checks keep
+# grep from ending them (no match is for awk to report).
+findings() { # $1 check function, $2 log
+    local out status=0
+    out=$("$1" "$2" 2>&1) || status=$?
+    [ "$status" = 0 ] || out+=$'\n'"the check $1 did not run to its end (status $status)"
+    echo -n "$out" | paste -sd';' | sed 's/;/; /g'
+}
+
 # leds: the last frame logged. 153 LEDs of 3 bytes: keys 0-67, underglow 68-152.
 leds_check() { # $1 log; prints what is wrong, nothing if all is well
-    grep -o 'FRAME .*' "$1" | tail -1 | awk '
+    { grep -o 'FRAME .*' "$1" || true; } | tail -1 | awk '
         { pwr = $2; hex = $4 }
         END {
             if (hex == "") { print "no LED frame sent"; exit }
@@ -211,7 +223,7 @@ poke() { # $1 symbol, $2 offset, $3 Python expression of the byte v
     echo "python \"b = self.Machine.SystemBus; v = b.ReadByte($((a + $2))); b.WriteByte($((a + $2)), $3)\""
 }
 mark() { echo "python \"print('MARK $1 %d %d' % (self.Machine['sysbus.cpu'].ExecutedInstructions, (self.Machine.SystemBus.ReadDoubleWord(0x4001080C) >> 7) & 1))\""; }
-led_events() { grep -o 'MARK [a-z0-9_]* [0-9]* [01]\|FRAME [01] [0-9]* [0-9a-f]*\|KEYS [0-9]* [0-9a-f]*\|UNDER [0-9]* [0-9a-f]*\|SHIFT [0-9]* [0-9]* [0-9]*' "$1"; }
+led_events() { grep -o 'MARK [a-z0-9_]* [0-9]* [01]\|FRAME [01] [0-9]* [0-9a-f]*\|KEYS [0-9]* [0-9a-f]*\|UNDER [0-9]* [0-9a-f]*\|SHIFT [0-9]* [0-9]* [0-9]*' "$1" || true; }
 
 # For their awk programs: the events of the log, in order, and what a frame
 # is when no indicator shows, "plain": the last key frame RGB Matrix
@@ -222,6 +234,8 @@ led_events() { grep -o 'MARK [a-z0-9_]* [0-9]* [01]\|FRAME [01] [0-9]* [0-9a-f]*
 #   shift_at[i], shift_from[i], shift_to[i]   leds-timing: the underglow
 #       animation moved (its last_timer before and after), shifts times
 #   at[e], hex[e]       frame e of n: its time, its colours (green, red, blue)
+#   part_at[i], part[i] a part ("keys", "underglow") finished a frame that
+#       differs from its one before, i of parts
 LED_AWK='
     function ms(a, b) { return (b - a) / (mips * 1000) }
     function led(e, i) { return substr(hex[e], i * 6 + 1, 6) }
@@ -240,10 +254,27 @@ LED_AWK='
         return 1
     }
     function plain(e) { return plain_keys(e) && plain_underglow(e) }
+    # the frames a part finished from mark a on that differ from its one before
+    # (react ms before mark b at the latest): how many, and how many of them
+    # without a frame sent within react ms. A frame for every one of them: the
+    # frames must not stop coming while the parts go on changing.
+    function drawn(a, b, which,    i, c) {
+        for (i = 1; i <= parts; i++) if (part_at[i] >= m[a] && ms(part_at[i], m[b]) >= react && (which == "" || part[i] == which)) c++
+        return c + 0
+    }
+    function unsent(a, b,    i, e, c) {
+        e = 1
+        for (i = 1; i <= parts; i++) {
+            if (part_at[i] < m[a] || ms(part_at[i], m[b]) < react) continue
+            while (e <= n && at[e] < part_at[i]) e++
+            if (e > n || ms(part_at[i], at[e]) > react) c++
+        }
+        return c + 0
+    }
     $1 == "MARK" { m[$2] = $3; a7[$2] = $4; next }
     $1 == "SHIFT" { shift_at[++shifts] = $2; shift_from[shifts] = $3; shift_to[shifts] = $4; next }
-    $1 == "KEYS" { keys = $3; next }
-    $1 == "UNDER" { under = $3; next }
+    $1 == "KEYS" { if ($3 != keys) { part_at[++parts] = $2; part[parts] = "keys" } keys = $3; next }
+    $1 == "UNDER" { if ($3 != under) { part_at[++parts] = $2; part[parts] = "underglow" } under = $3; next }
     $1 == "FRAME" { at[++n] = $3; hex[n] = $4; keys_at[n] = keys; under_at[n] = under }
 '
 
@@ -260,7 +291,7 @@ LED_AWK='
 LEDS_TIMING_MIPS=36
 LEDS_TIMING_STEPS=8
 leds_timing_check() { # $1 log; prints what is wrong, nothing if all is well
-    led_events "$1" | awk -v mips=$LEDS_TIMING_MIPS -v nsteps=$LEDS_TIMING_STEPS "$LED_AWK"'
+    led_events "$1" | awk -v mips=$LEDS_TIMING_MIPS -v react=3 -v nsteps=$LEDS_TIMING_STEPS "$LED_AWK"'
         END {
             if (!n) { print "no LED frame sent"; exit }
             if (keys == "" || under == "") { print "no finished key or underglow frame logged (keys_flush, underglow_flush or their buffers not found?)"; exit }
@@ -302,6 +333,7 @@ leds_timing_check() { # $1 log; prints what is wrong, nothing if all is well
                 d = ahead[s] - s; if (d < 0) d = -d; if (d > 10) d = 20 - d
                 if (d > 3) printf "stretch %d: the underglow is %.1f ms ahead, not %d: its animation was not moved as asked\n", s, ahead[s], s
             }
+            if (unsent("steady", "step" nsteps)) print unsent("steady", "step" nsteps) " of " drawn("steady", "step" nsteps) " finished frames that differ were not sent within " react " ms"
             if (torn_keys) print torn_keys " frames whose keys are not the last key frame finished (half-drawn?)"
             if (torn_under) print torn_under " frames whose underglow is not the last underglow frame finished"
         }'
@@ -377,6 +409,9 @@ leds_idle_check() { # $1 log; prints what is wrong, nothing if all is well
                 if (!held) { checked++; if (!plain(e)) odd++ }
             }
             if (checked < 20) print checked + 0 " frames only with no key held"
+
+            # whatever a part finishes that differs is sent, to the end
+            if (unsent("start", "f_end")) print unsent("start", "f_end") " of " drawn("start", "f_end") " finished frames that differ were not sent within " react " ms"
             if (odd) print odd " frames with no key held that are not the last finished keys and underglow"
 
             # AL_WHTE, then AL_BATT, for 12 ms each while both parts are animated
@@ -384,6 +419,8 @@ leds_idle_check() { # $1 log; prints what is wrong, nothing if all is well
             press("b", "level", "AL_BATT, animated", 0)
 
             gaps("keys", "keys_end", 14, 18.5, "the keys alone are drawn (16 ms)")
+            if (drawn("keys", "keys_end", "keys") < 12) print drawn("keys", "keys_end", "keys") " key frames only while the keys alone are drawn"
+            if (drawn("keys", "keys_end", "underglow")) print "the underglow changed while the keys alone were to be drawn"
 
             # nothing changes: no frame, and the pattern stays lit
             if (count("still", "still_end")) print count("still", "still_end") " frames while nothing changes"
@@ -420,7 +457,7 @@ leds_idle_check() { # $1 log; prints what is wrong, nothing if all is well
 # no longer catch the calls must not pass for a low cost.
 LED_COST_LIMITS="animated 17 20000 60000
 still 7.5 1 1000"
-leds_cost_lines() { tr -d '\r' < "$1" | grep -o '^COST [a-z]* [0-9]* [0-9]* [0-9]* [0-9]* [0-9]*$'; }
+leds_cost_lines() { tr -d '\r' < "$1" | grep -o '^COST [a-z]* [0-9]* [0-9]* [0-9]* [0-9]* [0-9]*$' || true; }
 leds_cost_summary() { # $1 log: "animated 14.6 %, ..."
     leds_cost_lines "$1" | awk '{ printf "%s%s %.1f %% of the CPU, longest call %d instructions", sep, $2, ($5 + $6) * 100 / $3, $7; sep = "; " }'
 }
@@ -487,26 +524,27 @@ run() {
     local got_reports="" exp_reports
     got_reports=$(grep -o 'REPORT .*' "$WORK/$name.log" | sed 's/^REPORT //; s/ *$//' | paste -sd'|' | sed 's/|/ | /g' || true)
     exp_reports=$(echo "${reports:-}" | tr -s ' ' | sed 's/^ //; s/ $//')
+    # the LED scenarios: what their check finds in the log
+    local led_check="" led_found="" led_summary=""
+    [ -z "${leds:-}" ] || led_check=leds_check
+    [ -z "${leds_timing:-}" ] || led_check=leds_timing_check
+    [ -z "${leds_idle:-}" ] || led_check=leds_idle_check
+    [ -z "${leds_cost:-}" ] || led_check=leds_cost_check
+    [ -z "$led_check" ] || led_found=$(findings "$led_check" "$WORK/$name.log")
+    if [ -n "${leds_cost:-}" ] && [ -z "$led_found" ]; then
+        led_summary=$(leds_cost_summary "$WORK/$name.log" 2>&1) || led_found="the figures could not be worked out: $led_summary"
+    fi
     if grep -q "FAULT\|There was an error\|Out of memory" "$WORK/$name.log"; then
         echo "FAIL $name: $(grep -m1 -o 'FAULT.*\|There was an error.*\|Out of memory' "$WORK/$name.log")"
         fail=1
     elif grep -q '^NOSYM ' "$WORK/$name.log"; then
         echo "FAIL $name: not in the ELF: $(tr -d '\r' < "$WORK/$name.log" | sed -n 's/^NOSYM //p' | sort -u | paste -sd' ')"
         fail=1
-    elif [ -n "${leds:-}" ] && [ -n "$(leds_check "$WORK/$name.log")" ]; then
-        echo "FAIL $name: LED frame: $(leds_check "$WORK/$name.log" | paste -sd';' | sed 's/;/; /g')"
-        fail=1
-    elif [ -n "${leds_timing:-}" ] && [ -n "$(leds_timing_check "$WORK/$name.log")" ]; then
-        echo "FAIL $name: LED frames: $(leds_timing_check "$WORK/$name.log" | paste -sd';' | sed 's/;/; /g')"
-        fail=1
-    elif [ -n "${leds_idle:-}" ] && [ -n "$(leds_idle_check "$WORK/$name.log")" ]; then
-        echo "FAIL $name: LED frames: $(leds_idle_check "$WORK/$name.log" | paste -sd';' | sed 's/;/; /g')"
-        fail=1
-    elif [ -n "${leds_cost:-}" ] && [ -n "$(leds_cost_check "$WORK/$name.log")" ]; then
-        echo "FAIL $name: $(leds_cost_check "$WORK/$name.log" | paste -sd';' | sed 's/;/; /g')"
+    elif [ -n "$led_check" ] && [ -n "$led_found" ]; then
+        echo "FAIL $name: $led_found"
         fail=1
     elif [ -n "${leds_cost:-}" ]; then
-        echo "ok   $name ($(leds_cost_summary "$WORK/$name.log"))"
+        echo "ok   $name ($led_summary)"
     elif [ -n "${reports+x}" ] && [ "$got_reports" != "$exp_reports" ]; then
         echo "FAIL $name: keyboard reports differ"
         echo "  got:      $got_reports"

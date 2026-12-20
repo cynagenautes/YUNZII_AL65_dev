@@ -152,8 +152,14 @@ The LED scenarios go by what the hooks log: each frame sent (`ws2812_flush`)
 and each frame RGB Matrix or rgblight finishes (`keys_flush`,
 `underglow_flush`). A frame is plain when it is the last finished key frame
 and the last finished underglow frame, LED for LED: what every frame must be
-while no indicator shows. They take their times from the instructions
-executed, logged with each of those. That clock runs behind the emulation's, the CPU waits while
+while no indicator shows. And whenever a part finishes a frame that differs
+from its one before, a frame must be sent within 3 ms: the frames may not
+stop coming while the parts go on changing. They take their times from the
+instructions executed, logged with each of those.
+
+A check that does not run to its end, awk stopping on an error in its
+program for one, fails its scenario like a finding: its messages and exit
+status count, not only what it prints. That clock runs behind the emulation's, the CPU waits while
 booting, so the scenarios log a mark with the same count (and the LED power,
 A7) at each step and the checks go by the marks. A scenario that changes
 the firmware's memory fails when the ELF does not have the symbol.
