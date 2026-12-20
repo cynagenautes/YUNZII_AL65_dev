@@ -177,15 +177,17 @@ void module_connection_changed(bool connected) {
     }
 }
 
-/* Counted from where sleep.c counts its 10 minutes: a key, and a key held
- * down when they ran out (issue #43). */
+/* Every 8 s from the connection on. What starts sleep.c's 10 minutes over
+ * (a key, or a key held down when they ran out, issue #43) starts the count
+ * over and leaves the next one where it was due, as the vendor's
+ * key_pressd_update_heartbeat_time(): put off each time, the bytes would
+ * come 16 s apart where the 10 minutes start over. */
 static void keepalive_task(void) {
     static uint32_t last_idle_since;
     if (link != LINK_CONNECTED) return;
     if (al65_idle_since != last_idle_since) {
         last_idle_since = al65_idle_since;
         keepalives      = 0;
-        keepalive_timer = timer_read32();
     }
     if (keepalives < KEEPALIVES && timer_elapsed32(keepalive_timer) >= KEEPALIVE_MS) {
         keepalive_timer = timer_read32();

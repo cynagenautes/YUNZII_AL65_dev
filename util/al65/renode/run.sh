@@ -14,7 +14,8 @@
 #         mode, module left on); a key press wakes it; idle again, the RTC
 #         alarm wakes it instead and it goes on to the second-level sleep
 #   bt-hold-idle  Bluetooth, connected, A held down while the idle limit
-#         passes: no sleep, and its release is sent (issue #43)
+#         passes: no sleep, the keep-alive bytes on time, and its release is
+#         sent (issue #43)
 #   usb-low-battery  USB switch position, USB power, the battery reads 0 %
 #         at boot: no sleep, the keyboard stays on the bus (issue #44)
 #   bt-host-key  Bluetooth: Fn+Q held 3 s pairs; Fn+Q held while the switch
@@ -372,17 +373,21 @@ emulation RunFor \"1\"" \
 # QMK's activity time only moves when the matrix changes, so the firmware has
 # to look at the matrix itself, as the vendor's did. One phase each:
 #   - A pressed: sent
-#   - the idle limit passes with A still down: no sleep, nothing sent
+#   - the idle limit passes with A still down, 7.7 s after the connection:
+#     no sleep, and the keep-alive bytes go out 8 s after the connection.
+#     Starting the 10 minutes over must not put them off: every 8 s from
+#     the connection on, as the vendor's, whatever the keys do
 #   - A released: sent. Asleep, the release would be taken for a bounce and
 #     the host would keep A pressed until the next key
 #   - idle with no key down: first-level sleep as before, and A wakes it
+keep_alive="$(zeros 5)"
 run bt-hold-idle "
 emulation RunFor \"1.5\"
 $(module_says 55 03 00 01 00)
 emulation RunFor \"0.5\"
 phase
 sysbus.gpioPortA.keyA Press
-emulation RunFor \"0.3\"
+emulation RunFor \"7.2\"
 phase
 $idle_10min
 emulation RunFor \"0.5\"
@@ -396,7 +401,7 @@ sysbus.gpioPortA.keyA Press
 emulation RunFor \"0.1\"
 sysbus.gpioPortA.keyA Release
 emulation RunFor \"1\"" \
-    "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $nkro_a | | $nkro_none | $wake_up $(start_cmd 1) $nkro_a $nkro_none" false true
+    "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $nkro_a | $keep_alive | $nkro_none | $wake_up $(start_cmd 1) $nkro_a $nkro_none" false true
 
 # USB switch position with USB power (B9 high), and the battery reads 0 % at
 # boot (issue #44): the charge state has to be known before the first
