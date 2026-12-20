@@ -100,10 +100,10 @@ firmware sends them):
   20 ms, as its effect says (the vendor firmware showed it at 16 / 32 ms
   steps, with the keys). Then the underglow animation is moved 1 ms earlier
   every 0.1 s, eight times, so its frames meet the key drawing at every
-  phase: the keys in every frame must be the last key frame RGB Matrix
-  finished, never a half-drawn one. So that it cannot pass without having
-  tried: each of the eight stretches must have had frames looked at, and by
-  the end the underglow must be the 8 ms ahead
+  phase: every frame must be plain (below), never with a half-drawn part.
+  So that it cannot pass without having tried: each of the eight stretches
+  must have had frames looked at, and in stretch s the underglow must be
+  the s ms ahead
 - `leds-idle` (the port only, #39): the settings are changed in the
   firmware's memory, as its keys would. With the underglow animation
   stopped only the keys change: one frame per key frame, 16 ms apart. With
@@ -111,12 +111,13 @@ firmware sends them):
   power stays on. With everything dark no frame is sent and the LED power
   (A7) is off. In each of the three states (animated, still, dark) AL_WHTE
   and then AL_BATT are held for 12 ms: a frame shows it within 3 ms (all
-  white; the level, 76 %, as 1 to 8 of the number row in green) and one
-  without it follows within 3 ms of the release. On still and dark LEDs
-  that is exactly one frame each way, the second with the pattern as it
-  was; on dark LEDs A7 goes on and off again. On animated LEDs a frame
-  already being made when the key changes may still go out as it was: the
-  first frame that shows the change counts, and all after it must
+  white; the level, 76 %, as 1 to 8 of the number row in green over the
+  underglow as it is) and a plain one follows within 3 ms of the release.
+  On still and dark LEDs that is exactly one frame each way; on dark LEDs
+  A7 goes on and off again. On animated LEDs a frame already being made
+  when the key changes may still go out as it was: the first frame with the
+  change counts, and all after it must have it. Every frame is either plain
+  or shows the key held, and plain whenever no key is held
 - `leds-cost` (the port only, #39): the instructions spent on the LEDs
   (rgblight_task, rgb_matrix_task and al65_lighting_task, counted by hooks
   around their calls) over 0.1 s with the default effects and 0.1 s with a
@@ -124,7 +125,10 @@ firmware sends them):
   sent), against the limits in `run.sh` (`LED_COST_LIMITS`). The `ok` line
   gives the figures. The limits are loose enough for another compiler and
   tight enough to fail when frames are sent while nothing changes or the
-  indicators are looked at on every pass of the main loop
+  indicators are looked at on every pass of the main loop. Each stretch
+  must be measured once with every count above zero, and with the effects
+  running the longest call must be a frame's worth: hooks that no longer
+  catch the calls do not pass for a low cost
 - `bt`: BT switch position: 60 wake-up bytes and the "YUNZII AL65 BT1" start
   command twice; after the module reports "connected", the battery frame
   (`55 02 09 4C`), then an NKRO frame with A pressed and one with nothing
@@ -142,9 +146,12 @@ firmware sends them):
   interrupt wakes it instead (raised by hand, the RTC is not modelled): the
   firmware goes on to the second-level sleep and stops the module
 
-The LED scenarios take their times from the instructions executed, which
-the hooks log with each frame (and with each key frame RGB Matrix finishes,
-`keys_flush`). That clock runs behind the emulation's, the CPU waits while
+The LED scenarios go by what the hooks log: each frame sent (`ws2812_flush`)
+and each frame RGB Matrix or rgblight finishes (`keys_flush`,
+`underglow_flush`). A frame is plain when it is the last finished key frame
+and the last finished underglow frame, LED for LED: what every frame must be
+while no indicator shows. They take their times from the instructions
+executed, logged with each of those. That clock runs behind the emulation's, the CPU waits while
 booting, so the scenarios log a mark with the same count (and the LED power,
 A7) at each step and the checks go by the marks. A scenario that changes
 the firmware's memory fails when the ELF does not have the symbol.
