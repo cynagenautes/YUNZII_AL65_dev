@@ -211,7 +211,7 @@ poke() { # $1 symbol, $2 offset, $3 Python expression of the byte v
     echo "python \"b = self.Machine.SystemBus; v = b.ReadByte($((a + $2))); b.WriteByte($((a + $2)), $3)\""
 }
 mark() { echo "python \"print('MARK $1 %d %d' % (self.Machine['sysbus.cpu'].ExecutedInstructions, (self.Machine.SystemBus.ReadDoubleWord(0x4001080C) >> 7) & 1))\""; }
-led_events() { grep -o 'MARK [a-z0-9_]* [0-9]* [01]\|FRAME [01] [0-9]* [0-9a-f]*\|KEYS [0-9]* [0-9a-f]*\|UNDER [0-9]* [0-9a-f]*' "$1"; }
+led_events() { grep -o 'MARK [a-z0-9_]* [0-9]* [01]\|FRAME [01] [0-9]* [0-9a-f]*\|KEYS [0-9]* [0-9a-f]*\|UNDER [0-9]* [0-9a-f]*\|SHIFT [0-9]* [0-9]* [0-9]*' "$1"; }
 
 # For their awk programs: the events of the log, in order, and what a frame
 # is when no indicator shows, "plain": the last key frame RGB Matrix
@@ -219,6 +219,8 @@ led_events() { grep -o 'MARK [a-z0-9_]* [0-9]* [01]\|FRAME [01] [0-9]* [0-9a-f]*
 # last five of the chain copy underglow LEDs 27, 26, 25, 24, 24). Anything
 # else in a frame is a half-drawn part, a left-over indicator or a wrong LED.
 #   m[name], a7[name]   the marks
+#   shift_at[i], shift_from[i], shift_to[i]   leds-timing: the underglow
+#       animation moved (its last_timer before and after), shifts times
 #   at[e], hex[e]       frame e of n: its time, its colours (green, red, blue)
 LED_AWK='
     function ms(a, b) { return (b - a) / (mips * 1000) }
@@ -239,6 +241,7 @@ LED_AWK='
     }
     function plain(e) { return plain_keys(e) && plain_underglow(e) }
     $1 == "MARK" { m[$2] = $3; a7[$2] = $4; next }
+    $1 == "SHIFT" { shift_at[++shifts] = $2; shift_from[shifts] = $3; shift_to[shifts] = $4; next }
     $1 == "KEYS" { keys = $3; next }
     $1 == "UNDER" { under = $3; next }
     $1 == "FRAME" { at[++n] = $3; hex[n] = $4; keys_at[n] = keys; under_at[n] = under }
@@ -248,8 +251,12 @@ LED_AWK='
 # the mark "shift" (where the scenario starts moving its animation), and
 # every frame from "steady" on must be plain. Each of the stretches that
 # follow (to the marks step1 .. step8) must have had its frames looked at,
-# and by the end of stretch s the underglow must be the s ms ahead that the
-# scenario asked for: otherwise not every phase was tried.
+# and must have begun with the underglow animation moved by exactly 1 ms,
+# once (the scenario logs each move, "SHIFT <instructions> <last_timer
+# before> <after>"): the keys come every 16 ms and the underglow every
+# 20 ms, so moves of 4 ms, or none, would meet the key drawing at the same
+# four points again. That the moves took is seen in the frames: in stretch
+# s the underglow is about s ms ahead.
 LEDS_TIMING_MIPS=36
 LEDS_TIMING_STEPS=8
 leds_timing_check() { # $1 log; prints what is wrong, nothing if all is well
@@ -282,7 +289,14 @@ leds_timing_check() { # $1 log; prints what is wrong, nothing if all is well
             }
             if (steps < 10) print "the underglow changed " steps + 0 " times only"
             if (bad != "") print "underglow steps of" bad " ms, not 20"
+            if (shifts != nsteps) print "the underglow animation was moved " shifts + 0 " times, not " nsteps
             for (s = 1; s <= nsteps; s++) {
+                lo = m[s > 1 ? "step" (s - 1) : "shift"]; moves = 0
+                for (i = 1; i <= shifts; i++) if (shift_at[i] >= lo && shift_at[i] < m["step" s]) {
+                    moves++
+                    if (shift_to[i] != (shift_from[i] + 65535) % 65536) print "stretch " s ": last_timer went from " shift_from[i] " to " shift_to[i] ", not 1 ms earlier"
+                }
+                if (moves != 1) print "stretch " s ": the underglow animation was moved " moves " times at its start, not once"
                 if (looked[s] < 6) print "stretch " s ": " looked[s] + 0 " frames only"
                 if (moved[s] < 3) { print "stretch " s ": the underglow changed " moved[s] + 0 " times only"; continue }
                 d = ahead[s] - s; if (d < 0) d = -d; if (d > 10) d = 20 - d
@@ -529,7 +543,7 @@ leds=1 run leds 'emulation RunFor "1"' - true true
 shift_underglow() {
     local a; a=$(sym_addr animation_status)
     [ -n "$a" ] || { echo "python \"print('NOSYM animation_status')\""; return; }
-    echo "python \"b = self.Machine.SystemBus; b.WriteWord($a, (b.ReadWord($a) - 1) & 0xFFFF)\""
+    echo "python \"b = self.Machine.SystemBus; v = b.ReadWord($a); b.WriteWord($a, (v - 1) & 0xFFFF); print('SHIFT %d %d %d' % (self.Machine['sysbus.cpu'].ExecutedInstructions, v, b.ReadWord($a)))\""
 }
 leds_timing=1 run leds-timing "
 cpu PerformanceInMips $LEDS_TIMING_MIPS

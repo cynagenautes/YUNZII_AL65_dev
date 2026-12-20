@@ -102,8 +102,10 @@ firmware sends them):
   every 0.1 s, eight times, so its frames meet the key drawing at every
   phase: every frame must be plain (below), never with a half-drawn part.
   So that it cannot pass without having tried: each of the eight stretches
-  must have had frames looked at, and in stretch s the underglow must be
-  the s ms ahead
+  must have had frames looked at and must have begun with the animation
+  moved by exactly 1 ms, once (each move is logged with its time and the
+  value before and after), and in stretch s the underglow must be about
+  s ms ahead in the frames
 - `leds-idle` (the port only, #39): the settings are changed in the
   firmware's memory, as its keys would. With the underglow animation
   stopped only the keys change: one frame per key frame, 16 ms apart. With
