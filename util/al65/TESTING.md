@@ -101,16 +101,22 @@ firmware sends them):
   steps, with the keys). Then the underglow animation is moved 1 ms earlier
   every 0.1 s, eight times, so its frames meet the key drawing at every
   phase: the keys in every frame must be the last key frame RGB Matrix
-  finished, never a half-drawn one
+  finished, never a half-drawn one. So that it cannot pass without having
+  tried: each of the eight stretches must have had frames looked at, and by
+  the end the underglow must be the 8 ms ahead
 - `leds-idle` (the port only, #39): the settings are changed in the
-  firmware's memory, as its keys would. AL_WHTE held for 12 ms while both
-  parts are animated shows within 3 ms and is gone within 3 ms of the
-  release. With the underglow animation stopped only the keys change: one
-  frame per key frame, 16 ms apart. With the keys in one colour too nothing
-  changes: no frame is sent, and the LED power stays on. There AL_WHTE, then
-  AL_BATT, held for 12 ms each send exactly two frames: the indicator, then
-  the pattern as it was. With everything dark no frame is sent and the LED
-  power (A7) is off; AL_WHTE switches it on, its release off again
+  firmware's memory, as its keys would. With the underglow animation
+  stopped only the keys change: one frame per key frame, 16 ms apart. With
+  the keys in one colour too nothing changes: no frame is sent, and the LED
+  power stays on. With everything dark no frame is sent and the LED power
+  (A7) is off. In each of the three states (animated, still, dark) AL_WHTE
+  and then AL_BATT are held for 12 ms: a frame shows it within 3 ms (all
+  white; the level, 76 %, as 1 to 8 of the number row in green) and one
+  without it follows within 3 ms of the release. On still and dark LEDs
+  that is exactly one frame each way, the second with the pattern as it
+  was; on dark LEDs A7 goes on and off again. On animated LEDs a frame
+  already being made when the key changes may still go out as it was: the
+  first frame that shows the change counts, and all after it must
 - `leds-cost` (the port only, #39): the instructions spent on the LEDs
   (rgblight_task, rgb_matrix_task and al65_lighting_task, counted by hooks
   around their calls) over 0.1 s with the default effects and 0.1 s with a
@@ -140,7 +146,8 @@ The LED scenarios take their times from the instructions executed, which
 the hooks log with each frame (and with each key frame RGB Matrix finishes,
 `keys_flush`). That clock runs behind the emulation's, the CPU waits while
 booting, so the scenarios log a mark with the same count (and the LED power,
-A7) at each step and the checks go by the marks.
+A7) at each step and the checks go by the marks. A scenario that changes
+the firmware's memory fails when the ELF does not have the symbol.
 
 `SCENARIOS="boot usb"` runs only those. CI runs them all on the port
 (`RENODE_SCENARIOS` in the workflow): since stage 4 it does what the vendor
