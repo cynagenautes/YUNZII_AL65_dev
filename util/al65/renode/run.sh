@@ -227,7 +227,8 @@ run() {
             body+="$line"$'\n'
         fi
     done <<< "$2"
-    { base_script "$WORK/$name.0.bin" "$4" "$5"; echo -n "$body"; echo quit; } > "$WORK/$name.resc"
+    # the last line of the log: Renode got through the whole scenario
+    { base_script "$WORK/$name.0.bin" "$4" "$5"; echo -n "$body"; echo 'cpu Log 3 "AL65 SCENARIO END"'; echo quit; } > "$WORK/$name.resc"
     (cd "$(dirname "$(command -v "$RENODE" || echo "$RENODE")")" &&
         timeout 900 "$RENODE" --disable-gui --console --plain -e "include @$WORK/$name.resc" < /dev/null > "$WORK/$name.log" 2>&1) || true
     local got="" exp known i bytes=0
@@ -246,6 +247,10 @@ run() {
     exp_reports=$(echo "${reports:-}" | tr -s ' ' | sed 's/^ //; s/ $//')
     if grep -q "FAULT\|There was an error\|Out of memory" "$WORK/$name.log"; then
         echo "FAIL $name: $(grep -m1 -o 'FAULT.*\|There was an error.*\|Out of memory' "$WORK/$name.log")"
+        fail=1
+    elif ! grep -q "AL65 SCENARIO END" "$WORK/$name.log"; then
+        # a phase that expects nothing would pass on a Renode that stopped
+        echo "FAIL $name: the scenario did not run to its end: $(grep -m1 -i 'fatal\|unhandled\|abort\|exception' "$WORK/$name.log" || echo 'Renode stopped')"
         fail=1
     elif [ -n "${leds:-}" ] && [ -n "$(leds_check "$WORK/$name.log")" ]; then
         echo "FAIL $name: LED frame: $(leds_check "$WORK/$name.log" | paste -sd';' | sed 's/;/; /g')"

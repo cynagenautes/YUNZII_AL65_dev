@@ -137,6 +137,10 @@ firmware sends them):
 (`RENODE_SCENARIOS` in the workflow): since stage 4 it does what the vendor
 firmware does in every one of them.
 
+Every scenario must run to its end: the script logs a mark after its last
+line, and a log without it fails, so that a Renode that stopped half way
+(out of memory, say) does not pass a phase that expects nothing.
+
 A line `phase` in a scenario starts a new capture, so the expected output can
 say when something is sent, not only what (`a | | b`: nothing in the second
 phase).
