@@ -77,7 +77,9 @@ void battery_driver_init(void) {
     battery_charge_init(&charge);
     /* The charge state before the first reading, as the vendor's loop_10Hz()
      * has it: with USB power it is "charging" from the start, and an empty
-     * battery on the cable does not send the keyboard to sleep (issue #44). */
+     * battery on the cable does not send the keyboard to sleep (issue #44).
+     * No reading yet (value is 0): from "not charging" only the cable
+     * counts, "full" needs a reading and 5 s. */
     battery_charge_update(&charge, plugged(), value);
 }
 

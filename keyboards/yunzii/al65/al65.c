@@ -18,6 +18,10 @@ void keyboard_pre_init_kb(void) {
     gpio_write_pin_high(AL65_USB_PULLUP_PIN);
     gpio_write_pin_low(AL65_LED_POWER_PIN);
     gpio_set_pin_output(AL65_LED_POWER_PIN);
+    /* The board file leaves B9 pulled up. Floating from here on, as in the
+     * vendor firmware, so that it has long settled when the battery driver
+     * first reads it (battery_driver_init(), in keyboard_init()). */
+    gpio_set_pin_input(AL65_PLUG_IN_PIN);
 
     /* Settings saved by the vendor firmware (or any other, or an older
      * layout of this one) are laid out differently: start from the defaults

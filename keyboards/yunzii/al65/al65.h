@@ -84,7 +84,7 @@ bool al65_wireless_indicator(uint8_t *led, uint8_t *r, uint8_t *g, uint8_t *b);
 uint8_t          al65_battery_level(void);  // the level shown, 0-100
 battery_charge_t al65_battery_charge(void);
 bool             al65_battery_low(void);   // not charging, 10 % or less
-bool             al65_battery_empty(void); // not charging, 0 %
+bool             al65_battery_empty(void); // not charging, 0 %, no USB power
 void             al65_battery_task(void);
 extern bool      al65_led_battery_query; // AL_BATT held: the level on the number row
 
