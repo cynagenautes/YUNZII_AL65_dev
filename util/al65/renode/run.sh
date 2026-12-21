@@ -21,6 +21,7 @@
 #   bt-host-key  Bluetooth: Fn+Q held 3 s pairs; Fn+Q held while the switch
 #         goes to USB does not (issue #45)
 #   bt-host-key-late  the same, the switch moved just before the 3 s are up
+#   bt-host-key-chatter  the same, the switch bouncing when the 3 s are up
 #   boot  USB switch position: the firmware boots without a fault, and
 #         pressing / releasing A sends a keyboard report with A, then an
 #         empty one (the reports the firmware hands to the host driver; USB
@@ -446,9 +447,10 @@ emulation RunFor "0.3"' "$wake_up $module_stop |" true true
 # Bluetooth, the host key Fn+Q (AL_BT1, already the host). One phase each:
 #   - held for 3 s: pair command, twice
 #   - the module reports connected again; Fn+Q pressed, and half a second
-#     later the switch goes to USB: the module is stopped
-#   - the keys released: nothing. The long press was for the mode left; it
+#     later the switch goes to USB: the module is stopped. Fn+Q stays down
+#     past the 3 s: the long press was for the mode left, nothing more. It
 #     used to pair 3 s after the press, in USB mode (issue #45)
+#   - the keys released: nothing
 module_pair="55 03 00 01 01"
 run bt-host-key "
 emulation RunFor \"1.5\"
@@ -471,12 +473,12 @@ emulation RunFor \"0.1\"
 sysbus.gpioPortA.keyQ Press
 emulation RunFor \"0.5\"
 sysbus.gpioPortC OnGPIO 15 true
-emulation RunFor \"0.5\"
+emulation RunFor \"3\"
 phase
 sysbus.gpioPortA.keyQ Release
 emulation RunFor \"0.1\"
 sysbus.gpioPortA.keyFn Release
-emulation RunFor \"2.5\"" \
+emulation RunFor \"0.5\"" \
     "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $wake_up $module_pair $module_pair | $wake_up $module_stop |" false true
 
 # Bluetooth, Fn+Q pressed, and the switch goes to USB 10 ms before the 3 s
@@ -493,6 +495,39 @@ sysbus.gpioPortA.keyFn Press
 emulation RunFor \"0.1\"
 sysbus.gpioPortA.keyQ Press
 emulation RunFor \"2.99\"
+sysbus.gpioPortC OnGPIO 15 true
+emulation RunFor \"0.5\"
+sysbus.gpioPortA.keyQ Release
+emulation RunFor \"0.1\"
+sysbus.gpioPortA.keyFn Release
+emulation RunFor \"0.5\"" \
+    "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $wake_up $module_stop" false true
+
+# Bluetooth, Fn+Q pressed, and from 10 ms before the 3 s are up the switch
+# bounces for 85 ms: 2 ms on USB, 15 ms back on Bluetooth, five times, then
+# it stays on USB. Neither position holds for the 20 ms the switch needs.
+# Nothing may pair: the long press waits for the switch to have settled, and
+# settled on USB the key is forgotten. Read once at the 3 s, a moment back
+# on Bluetooth passed for "not moving", and the module was told to pair
+# before it was stopped.
+chatter=""
+for i in 1 2 3 4 5; do
+    chatter+="sysbus.gpioPortC OnGPIO 15 true
+emulation RunFor \"0.002\"
+sysbus.gpioPortC OnGPIO 15 false
+emulation RunFor \"0.015\"
+"
+done
+run bt-host-key-chatter "
+emulation RunFor \"1.5\"
+$(module_says 55 03 00 01 00)
+emulation RunFor \"0.5\"
+phase
+sysbus.gpioPortA.keyFn Press
+emulation RunFor \"0.1\"
+sysbus.gpioPortA.keyQ Press
+emulation RunFor \"2.99\"
+$chatter
 sysbus.gpioPortC OnGPIO 15 true
 emulation RunFor \"0.5\"
 sysbus.gpioPortA.keyQ Release

@@ -124,11 +124,14 @@ firmware sends them):
   boot: no second-level sleep, the keyboard stays on the bus and A is sent
   (#44)
 - `bt-host-key`: Bluetooth, Fn+Q (`AL_BT1`) held 3 s: the pair command.
-  Fn+Q held while the switch goes to USB: the module is stopped and no pair
-  command follows (#45)
+  Fn+Q held while the switch goes to USB, and on past the 3 s: the module
+  is stopped and no pair command follows (#45)
 - `bt-host-key-late`: the same with the switch moved 10 ms before the 3 s
   are up, inside the 20 ms the switch has to hold before it counts: stopped,
   no pair command first
+- `bt-host-key-chatter`: the same with the switch bouncing between USB and
+  Bluetooth when the 3 s are up (2 ms / 15 ms, never the 20 ms), then on
+  USB: stopped, no pair command first
 
 `SCENARIOS="boot usb"` runs only those. CI runs them all on the port
 (`RENODE_SCENARIOS` in the workflow): since stage 4 it does what the vendor

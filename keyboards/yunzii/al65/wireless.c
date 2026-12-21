@@ -142,16 +142,22 @@ static void enter_mode(uint8_t m) {
     }
 }
 
+static uint8_t  switch_pending = AL65_MODE_NONE; // the switch, as last read
+static uint32_t switch_pending_since;             // and since when
+
 static void switch_task(void) {
-    static uint8_t  pending = AL65_MODE_NONE;
-    static uint32_t pending_since;
-    uint8_t         now = read_switch();
-    if (now != pending) {
-        pending       = now;
-        pending_since = timer_read32();
-    } else if (now != mode && timer_elapsed32(pending_since) >= SWITCH_SETTLE_MS) {
+    uint8_t now = read_switch();
+    if (now != switch_pending) {
+        switch_pending       = now;
+        switch_pending_since = timer_read32();
+    } else if (now != mode && timer_elapsed32(switch_pending_since) >= SWITCH_SETTLE_MS) {
         enter_mode(now);
     }
+}
+
+/* The switch has said m for SWITCH_SETTLE_MS: neither moving nor bouncing */
+static bool switch_settled_on(uint8_t m) {
+    return switch_pending == m && timer_elapsed32(switch_pending_since) >= SWITCH_SETTLE_MS;
 }
 
 uint8_t al65_mode(void) {
@@ -253,10 +259,11 @@ static void long_press_task(void) {
     if (!held_key || timer_elapsed32(held_since) < LONG_PRESS_MS) {
         return;
     }
-    /* The switch has moved and not yet held for SWITCH_SETTLE_MS: not in
-     * the mode that is about to be left. enter_mode() forgets the key, or
-     * the switch comes back (issue #45). Read only once the 3 s are up. */
-    if (read_switch() != mode) {
+    /* Not while the switch moves or bounces: not in the mode that may be
+     * about to be left. Once it has settled, on another mode enter_mode()
+     * has forgotten the key, back on this one it pairs (issue #45). Looked
+     * at only once the 3 s are up. */
+    if (!switch_settled_on(mode)) {
         return;
     }
     module_pair(held_key == AL_24G ? MODULE_24G : MODULE_BT1 + (held_key - AL_BT1));
