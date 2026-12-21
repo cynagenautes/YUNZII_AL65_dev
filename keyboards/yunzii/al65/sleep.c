@@ -165,6 +165,7 @@ static void first_level_sleep(void) {
     usb_reinit_pending = true; // a little later, the vendor saw keys lost
     usb_reinit_at      = timer_read32();
     module_wake_before_next_report();
+    al65_keepalive_restart();
     al65_battery_report_again();
 }
 

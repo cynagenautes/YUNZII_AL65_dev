@@ -75,6 +75,8 @@ uint8_t al65_mode(void);          // the mode switch
 bool    al65_host_reachable(void); // USB, or the wireless link is up
 /* AL_BT1-3 / AL_24G: true when it acted on the key (its mode is on) */
 bool al65_wireless_key(uint16_t keycode, bool pressed);
+/* After the first-level sleep: the keep-alive bytes to the module start over */
+void al65_keepalive_restart(void);
 /* The LED of the wireless host, while connecting / pairing / just connected */
 bool al65_wireless_indicator(uint8_t *led, uint8_t *r, uint8_t *g, uint8_t *b);
 
@@ -94,7 +96,9 @@ void al65_battery_report_again(void); // after a sleep: send the level again
 #    define AL65_IDLE_SLEEP_MS 600000 // 10 minutes
 #endif
 void al65_sleep_task(void);
-extern uint32_t al65_idle_since; // the last key, connection or wake-up
+/* The last key, connection or wake-up, or when a key was held down as the
+ * 10 minutes ran out (they start over then) */
+extern uint32_t al65_idle_since;
 
 /* rtc_alarm.c */
 extern volatile bool al65_rtc_alarm_fired;

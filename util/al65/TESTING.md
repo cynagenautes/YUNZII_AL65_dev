@@ -112,12 +112,14 @@ firmware sends them):
   module left on. Pressing A wakes it and A is sent. Idle again, the RTC alarm
   interrupt wakes it instead (raised by hand, the RTC is not modelled): the
   firmware goes on to the second-level sleep and stops the module
-- `bt-hold-idle`: Bluetooth, connected, A held down while the idle limit
-  passes: no sleep, and the release of A is sent (the vendor firmware looked
-  at the matrix; QMK's activity time only moves when the matrix changes,
-  #43). The keep-alive bytes still go out 8 s after the connection: starting
-  the 10 minutes over does not put them off. Idle with no key down, it
-  sleeps as before
+- `bt-hold-idle`: Bluetooth, connected. Typing, a key every 1.5 s: no
+  keep-alive bytes (every report puts them 8 s off, as in the vendor
+  firmware). Then A held down while the idle limit passes (moved from the
+  script relative to the press, with the keep-alive count used up just
+  before): no sleep, the count starts over and the keep-alive bytes go out
+  8 s after the press, and the release of A is sent (the vendor firmware
+  looked at the matrix; QMK's activity time only moves when the matrix
+  changes, #43). Idle with no key down, it sleeps as before
 - `usb-low-battery`: USB position, USB power, and the battery reads 0 % at
   boot: no second-level sleep, the keyboard stays on the bus and A is sent
   (#44)

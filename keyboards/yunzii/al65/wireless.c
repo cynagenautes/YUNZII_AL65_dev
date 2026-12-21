@@ -16,9 +16,10 @@
  *   - the key of the host (Q blue, W yellow, E red, R green for 2.4 GHz)
  *     blinks while connecting (slowly) or pairing (fast), and stays lit
  *     for 3 s once connected
- *   - while connected, five wake-up bytes every 8 s keep the module awake,
- *     for as long as the keyboard would stay awake (10 minutes since the
- *     last key, or since sleep.c last saw a key held down)
+ *   - while connected and sent nothing else, five wake-up bytes every 8 s
+ *     keep the module awake, for as long as the keyboard would stay awake
+ *     (10 minutes since the last key, or since sleep.c last saw a key held
+ *     down)
  *
  * The battery level on Bluetooth is battery_monitor.c's, the sleep modes
  * and their time-outs sleep.c's.
@@ -177,14 +178,20 @@ void module_connection_changed(bool connected) {
     }
 }
 
-/* Every 8 s from the connection on. What starts sleep.c's 10 minutes over
- * (a key, or a key held down when they ran out, issue #43) starts the count
- * over and leaves the next one where it was due, as the vendor's
- * key_pressd_update_heartbeat_time(): put off each time, the bytes would
- * come 16 s apart where the 10 minutes start over. */
+/* As the vendor firmware: a connection, a wake-up and every report put the
+ * next keep-alive 8 s off (smart_ble.c, mk650.c), here a key (QMK's activity
+ * time) for a report. And what starts sleep.c's 10 minutes over starts the
+ * count over: also a key held down when they ran out (issue #43), which
+ * sends nothing and so leaves the 8 s where they were, as the vendor's
+ * key_pressd_update_heartbeat_time(). Put off there too, the bytes came
+ * 16 s apart. */
 static void keepalive_task(void) {
-    static uint32_t last_idle_since;
+    static uint32_t last_activity, last_idle_since;
     if (link != LINK_CONNECTED) return;
+    if (last_input_activity_time() != last_activity) {
+        last_activity   = last_input_activity_time();
+        keepalive_timer = timer_read32();
+    }
     if (al65_idle_since != last_idle_since) {
         last_idle_since = al65_idle_since;
         keepalives      = 0;
@@ -194,6 +201,13 @@ static void keepalive_task(void) {
         keepalives++;
         module_keepalive();
     }
+}
+
+/* After the first-level sleep, woken by anything: 8 s from now, as many as
+ * fit in the 10 minutes, as the vendor firmware (mk650.c) */
+void al65_keepalive_restart(void) {
+    keepalive_timer = timer_read32();
+    keepalives      = 0;
 }
 
 enum link_state al65_link(void) {
