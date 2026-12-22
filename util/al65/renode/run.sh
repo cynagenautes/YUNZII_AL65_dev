@@ -31,8 +31,9 @@
 # against the same expectations, one scenario at a time as it gets there.
 #
 # Usage: util/al65/renode/run.sh [firmware.elf]
-#   default ELF: the newest .build/yunzii_al65_*.elf or .build/smart_kb16_mk650_*.elf
-#   SCENARIOS="boot usb"     run only these scenarios (default: all)
+#   default ELF: the newest .build/yunzii_al65_*.elf
+#   SCENARIOS="boot usb"     run only these scenarios (default: all); a name
+#                            that does not exist fails
 #   RENODE=/path/to/renode   (default: renode on PATH)
 #   KEEP=1                   keep the generated scripts, logs and UART dumps
 #
@@ -45,7 +46,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
 RENODE=${RENODE:-renode}
-ELF=${1:-$(ls -t "$ROOT"/.build/yunzii_al65_*.elf "$ROOT"/.build/smart_kb16_mk650_*.elf 2>/dev/null | head -1)}
+ELF=${1:-$(ls -t "$ROOT"/.build/yunzii_al65_*.elf 2>/dev/null | head -1 || true)}
 [ -f "$ELF" ] || { echo "no firmware ELF (build it first: make yunzii/al65:<keymap>)"; exit 2; }
 ELF=$(cd "$(dirname "$ELF")" && pwd)/$(basename "$ELF")
 command -v "$RENODE" >/dev/null || [ -x "$RENODE" ] || { echo "renode not found (set RENODE=/path/to/renode)"; exit 2; }
@@ -128,9 +129,22 @@ sysbus.usart1 CreateFileBackend @$1 true
 cpu AddHook \`sysbus GetSymbolAddress "_unhandled_exception"\` "self.Log(LogLevel.Error, 'FAULT unhandled exception')"
 cpu AddHook \`sysbus GetSymbolAddress "chSysHalt"\` "self.Log(LogLevel.Error, 'FAULT chSysHalt')"
 $report_hooks
+$stopped_tick
 logLevel 3
 EOF
 }
+
+# STOP mode stops the system tick with the CPU clock. Renode's SysTick can
+# still raise a tick that falls into the few microseconds after the WFI: it
+# ends the STOP, and the firmware takes that for the USB cable or the switch.
+# Whether one falls there changes with every build. So stop it at the WFI in
+# go_to_sleep(), and start it again behind it (the port only).
+stop_at=$("$OBJDUMP" -d "$ELF" | awk '/^[0-9a-f]+ </ {f = $2} f == "<go_to_sleep>:" && $3 == "wfi" {sub(":", "", $1); if (!n++) print $1}')
+stopped_tick=""
+if [ -n "$stop_at" ]; then
+    stopped_tick="cpu AddHook 0x$stop_at \"self.Bus.WriteDoubleWord(0xE000E010, self.Bus.ReadDoubleWord(0xE000E010) & ~1)\"
+cpu AddHook $(printf '0x%x' $((0x$stop_at + 2))) \"self.Bus.WriteDoubleWord(0xE000E010, self.Bus.ReadDoubleWord(0xE000E010) | 1)\""
+fi
 
 head -c 8192 /dev/zero | tr '\0' '\377' > "$WORK/ff8k.bin"
 
@@ -192,7 +206,18 @@ fail=0
 # call, the logged keyboard reports are checked too ("kbd <hex>" or
 # "nkro <hex>", separated by "|").
 # Only the scenarios named in SCENARIOS, when set.
-want() { [ -z "${SCENARIOS:-}" ] || [[ " $SCENARIOS " == *" $1 "* ]]; }
+known_names=" "
+want() { known_names+="$1 "; [ -z "${SCENARIOS:-}" ] || [[ " $SCENARIOS " == *" $1 "* ]]; }
+# At the end: a name in SCENARIOS that is no scenario fails, or a wrong name
+# would pass without having run anything. So does a SCENARIOS of blanks.
+check_names() {
+    local s named=0
+    for s in ${SCENARIOS:-}; do
+        named=1
+        [[ "$known_names" == *" $s "* ]] || { echo "FAIL $s: no such scenario (there are:$known_names)"; fail=1; }
+    done
+    [ -z "${SCENARIOS:-}" ] || [ $named = 1 ] || { echo "FAIL: SCENARIOS names no scenario"; fail=1; }
+}
 
 run() {
     local name=$1 n=0 body="" line
@@ -207,9 +232,17 @@ run() {
             body+="$line"$'\n'
         fi
     done <<< "$2"
-    { base_script "$WORK/$name.0.bin" "$4" "$5"; echo -n "$body"; echo quit; } > "$WORK/$name.resc"
+    # The mark is the last line of the log: Renode got through the scenario.
+    { base_script "$WORK/$name.0.bin" "$4" "$5"; echo -n "$body"; echo 'cpu Log 3 "AL65 SCENARIO END"'; echo quit; } > "$WORK/$name.resc"
     (cd "$(dirname "$(command -v "$RENODE" || echo "$RENODE")")" &&
         timeout 900 "$RENODE" --disable-gui --console --plain -e "include @$WORK/$name.resc" < /dev/null > "$WORK/$name.log" 2>&1) || true
+    if ! grep -q "AL65 SCENARIO END" "$WORK/$name.log"; then
+        # stopped half way (an error in the script, out of memory, the time
+        # limit): what is missing would pass where nothing is expected
+        echo "FAIL $name: did not run to its end: $(grep -m1 -o 'FAULT.*\|There was an error.*\|Out of memory' "$WORK/$name.log" || echo "Renode stopped")"
+        fail=1
+        return 0
+    fi
     local got="" exp known i bytes=0
     for ((i = 0; i <= n; i++)); do
         [ $i = 0 ] || got+=" | "
@@ -378,4 +411,5 @@ sysbus.nvic OnGPIO 41 false
 emulation RunFor \"1\"" \
     "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $wake_up $(start_cmd 1) $nkro_a $nkro_none | $wake_up $module_stop" false true
 
+check_names
 exit $fail
