@@ -255,6 +255,48 @@ static void test_queued_reports_dropped_on_disconnect(void) {
     CHECK_EQ(fake_uart_tx_len, 11);
 }
 
+/* Issue #47: a new command replaces those not sent yet. */
+static void test_new_command_replaces_the_queued_one(void) {
+    /* pair, and 100 ms later stop: wake-up bytes twice, the stop command */
+    fake_uart_reset();
+    module_pair(MODULE_BT1);
+    run(100);
+    module_stop();
+    run(1000);
+    const uint8_t stop[] = {0x55, 0x02, 0x00, 0x00};
+    CHECK_EQ(count_zeros(0), 120);
+    CHECK_BYTES(fake_uart_tx + 120, fake_uart_tx_len - 120, stop, sizeof(stop));
+
+    /* pair, and then start on another host: no pair command either */
+    fake_uart_reset();
+    module_pair(MODULE_BT1);
+    run(100);
+    module_start(MODULE_BT2);
+    run(1000);
+    CHECK_EQ(count_zeros(0), 120);
+    CHECK_EQ(fake_uart_tx_len, 120 + 44);
+    CHECK_BYTES(fake_uart_tx + 120, 22, start_bt2, 22);
+}
+
+/* Ten hosts asked for, 50 ms apart: the caller is never kept waiting (the
+ * queue does not fill up), and only the last one is started, within the
+ * pause running and its own. */
+static void test_commands_in_a_row(void) {
+    run(1000);
+    fake_uart_reset();
+    for (int i = 0; i < 10; i++) {
+        uint32_t t = fake_time_ms;
+        module_start(i % 2 ? MODULE_BT2 : MODULE_BT3);
+        CHECK_EQ(fake_time_ms, t);
+        run(50);
+    }
+    run(350 + 350 + 10);
+    size_t wake = count_zeros(0);
+    CHECK_EQ(fake_uart_tx_len, wake + 44);
+    CHECK_BYTES(fake_uart_tx + wake, 22, start_bt2, 22);
+    CHECK_BYTES(fake_uart_tx + wake + 22, 22, start_bt2, 22);
+}
+
 /* A full queue waits for room rather than dropping a report. */
 static void test_full_queue_waits(void) {
     connected_on(MODULE_BT1);
@@ -400,6 +442,8 @@ int main(void) {
     RUN(test_battery_frame);
     RUN(test_reports_paced);
     RUN(test_queued_reports_dropped_on_disconnect);
+    RUN(test_new_command_replaces_the_queued_one);
+    RUN(test_commands_in_a_row);
     RUN(test_full_queue_waits);
     RUN(test_keepalive);
     RUN(test_relay_to_module);

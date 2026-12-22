@@ -5,6 +5,10 @@
 #   bt    BT switch position: module wake-up and "BT1" start command; the
 #         module then reports "connected", the firmware sends the battery
 #         level, and pressing / releasing A (matrix [2,1]) sends NKRO frames
+#   bt-host-key  Bluetooth: Fn+Q held 3 s pairs; held while the switch goes
+#         to USB it does not (#45)
+#   bt-pair-switch  Bluetooth: the switch moves around the end of those 3 s:
+#         no pair command once it is in another mode (#45, #47)
 #   24g   2.4G switch position: start command for mode 4
 #   usb   USB switch position: module stop command
 #   24g-sleep  2.4G: the PC sleeps, the keyboard stops the module and enters
@@ -98,14 +102,14 @@ sysbus WriteWord $(printf '0x%x' $((p + 4))) 0xF04F
 sysbus WriteWord $(printf '0x%x' $((p + 6))) 0x0300
 # matrix rows PA0-PA4 read high: no key held (ROW2COL, rows are pulled-up inputs)
 sysbus.gpioPortA OnGPIO 0 true
-sysbus.gpioPortA OnGPIO 1 true
 sysbus.gpioPortA OnGPIO 3 true
-sysbus.gpioPortA OnGPIO 4 true
 # Key A = matrix [2,1]: row PA2, column PB2. PA2 = PB2 OR keyA, keyA an inverted
 # button (high while released): PA2 goes low only while the key is held and its
 # column is selected. The GPIO port model does not pass its inputs on to EXTI,
 # so the row is wired to EXTI line 2 as well (AFIO_EXTICR selects port A for
 # it in set_row_and_col_when_sleep()): a key edge ends STOP mode.
+# The same for Q = matrix [1,1] (row PA1, column PB2) and Fn = matrix [4,9]
+# (row PA4, column PB3): Fn+Q is AL_BT1.
 machine LoadPlatformDescriptionFromString """
 keyA: Miscellaneous.Button @ gpioPortA 2
     invert: true
@@ -113,10 +117,25 @@ keyA: Miscellaneous.Button @ gpioPortA 2
 orA2: Miscellaneous.CombinedInput @ none
     numberOfInputs: 2
     -> gpioPortA@2 | exti@2
+keyQ: Miscellaneous.Button @ gpioPortA 1
+    invert: true
+    -> orA1@1
+orA1: Miscellaneous.CombinedInput @ none
+    numberOfInputs: 2
+    -> gpioPortA@1 | exti@1
+keyFn: Miscellaneous.Button @ gpioPortA 4
+    invert: true
+    -> orA4@1
+orA4: Miscellaneous.CombinedInput @ none
+    numberOfInputs: 2
+    -> gpioPortA@4 | exti@4
 gpioPortB:
-    2 -> orA2@0
+    2 -> orA2@0 | orA1@0
+    3 -> orA4@0
 """
 sysbus.gpioPortA.keyA Release
+sysbus.gpioPortA.keyQ Release
+sysbus.gpioPortA.keyFn Release
 # mode switch: BT_MODE (PC15) low = Bluetooth, PRF_MODE (PC14) low = 2.4G, both high = USB
 sysbus.gpioPortC OnGPIO 15 $2
 sysbus.gpioPortC OnGPIO 14 $3
@@ -312,6 +331,84 @@ phase
 $(module_says 55 03 00 04 00)
 emulation RunFor \"1\"" \
     "$wake_up $(start_cmd 4) $(start_cmd 4) $wake_up $module_stop | | $wake_up $(start_cmd 4) $(start_cmd 4) |" true false
+
+# Bluetooth, the host key Fn+Q (AL_BT1, already the host). At half the CPU
+# speed: it is mostly waiting. One phase each:
+#   - held for 3 s: pair command, twice
+#   - the module reports connected again; Fn+Q pressed, and half a second later
+#     the switch goes to USB: the module is stopped. Fn+Q stays down past the
+#     3 s: the long press was for the mode left. It used to pair 3 s after the
+#     press, in USB mode (issue #45)
+#   - back to Bluetooth, the keys still down: started, nothing else
+module_pair="55 03 00 01 01"
+press_fn_q='sysbus.gpioPortA.keyFn Press
+emulation RunFor "0.1"
+sysbus.gpioPortA.keyQ Press'
+release_fn_q='sysbus.gpioPortA.keyQ Release
+emulation RunFor "0.1"
+sysbus.gpioPortA.keyFn Release'
+run bt-host-key "
+cpu PerformanceInMips 36
+emulation RunFor \"1.5\"
+$(module_says 55 03 00 01 00)
+emulation RunFor \"0.5\"
+phase
+$press_fn_q
+emulation RunFor \"3.5\"
+$release_fn_q
+emulation RunFor \"0.1\"
+phase
+$(module_says 55 03 00 01 00)
+emulation RunFor \"0.2\"
+$press_fn_q
+emulation RunFor \"0.5\"
+sysbus.gpioPortC OnGPIO 15 true
+emulation RunFor \"3\"
+phase
+sysbus.gpioPortC OnGPIO 15 false
+emulation RunFor \"0.5\"" \
+    "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $wake_up $module_pair $module_pair | $wake_up $module_stop | $wake_up $(start_cmd 1) $(start_cmd 1)" false true
+
+# Bluetooth, Fn+Q, and the switch moves around the end of the 3 s. It has to
+# hold for 20 ms before it counts, and the pair command follows its wake-up
+# bytes by 350 ms: in between, the mode can change. The wake-up bytes may have
+# gone out, a pair command may not follow (issues #45, #47). One phase each:
+#   - from 10 ms before the 3 s are up the switch bounces, 2 ms on USB and
+#     15 ms back on Bluetooth, five times, then stays on USB: stopped
+#   - back to Bluetooth: started
+#   - Fn+Q again, and the switch goes to 2.4 GHz 100 ms after the 3 s: started
+#     on mode 4
+bounce=""
+for i in 1 2 3 4 5; do
+    bounce+='sysbus.gpioPortC OnGPIO 15 true
+emulation RunFor "0.002"
+sysbus.gpioPortC OnGPIO 15 false
+emulation RunFor "0.015"
+'
+done
+run bt-pair-switch "
+cpu PerformanceInMips 36
+emulation RunFor \"1.5\"
+$(module_says 55 03 00 01 00)
+emulation RunFor \"0.5\"
+phase
+$press_fn_q
+emulation RunFor \"2.99\"
+$bounce
+sysbus.gpioPortC OnGPIO 15 true
+emulation RunFor \"0.7\"
+$release_fn_q
+emulation RunFor \"0.1\"
+phase
+sysbus.gpioPortC OnGPIO 15 false
+emulation RunFor \"0.5\"
+phase
+$press_fn_q
+emulation RunFor \"3.1\"
+sysbus.gpioPortC OnGPIO 15 true
+sysbus.gpioPortC OnGPIO 14 false
+emulation RunFor \"1\"" \
+    "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $wake_up $wake_up $module_stop | $wake_up $(start_cmd 1) $(start_cmd 1) | $wake_up $wake_up $(start_cmd 4) $(start_cmd 4)" false true
 
 # Bluetooth, connected. The idle time is set past the 10 minute limit by
 # moving the time of the last key back:

@@ -46,7 +46,8 @@ they do not fail the run, and fail it once fixed so the test gets updated:
 The port's `module.c` (test_module.c) is held to the bytes the vendor
 firmware sends; on top, it is tested for what the port changes: frames go
 out from a queue at the module's pace (8 ms Bluetooth, 2 ms 2.4 GHz) without
-stopping the caller (#6), queued reports are dropped when the link changes
+stopping the caller (#6), a new command replaces those still queued (#47),
+queued reports are dropped when the link changes
 and the keys from 0x78 up are sent again after a reconnect (#20), mouse
 movement from rest is sent (the vendor's bug above).
 
@@ -82,6 +83,7 @@ USB. `run.sh` adds what the firmware needs to reach its main loop:
 - key A (matrix [2,1]) wired so it can be pressed from the script, its row
   also to EXTI line 2 (the GPIO model does not pass inputs on to EXTI), so a
   key edge ends STOP mode
+- Q (matrix [1,1]) and Fn (matrix [4,9]) wired the same way: Fn+Q is `AL_BT1`
 
 Scenarios (expected USART1 bytes are spelled out in `run.sh`, as the vendor
 firmware sends them):
@@ -96,6 +98,12 @@ firmware sends them):
   vendor's mapping of the end of the strip) and the LED power (A7) is on- `bt`: BT switch position: 60 wake-up bytes and the "YUNZII AL65 BT1" start
   command twice; after the module reports "connected", the battery frame
   (`55 02 09 4C`), then an NKRO frame with A pressed and one with nothing
+- `bt-host-key`: Bluetooth, Fn+Q (`AL_BT1`) held 3 s: the pair command. Fn+Q
+  held while the switch goes to USB, and on past the 3 s: the module is stopped
+  and no pair command follows (#45)
+- `bt-pair-switch`: the switch moves around the end of the 3 s: bouncing from
+  10 ms before it and settling on USB, and going to 2.4 GHz 100 ms after it. A
+  pair command not sent yet is replaced by the new mode's command (#45, #47)
 - `24g`: 2.4G switch position: start command for mode 4
 - `usb`: USB switch position: the module stop command
 - `24g-sleep`: 2.4G; the dongle reports the PC asleep, the firmware stops the
