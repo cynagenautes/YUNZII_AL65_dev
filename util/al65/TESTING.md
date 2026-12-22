@@ -147,6 +147,13 @@ firmware sends them):
   and no key is down); pressing A wakes it, it restarts the module and the
   dongle reports connected again. Nothing may be sent then (the vendor code
   tapped KC_F24 there, #4)
+- `bt-hold-idle`: Bluetooth, connected, A held down while the idle limit passes
+  (moved the same way as in `bt-idle-sleep`): no sleep, the keep-alive bytes go
+  out 8 s after the press, and the release of A is sent (#43). Idle with no key
+  down it sleeps; the USB cable (B9, and EXTI line 9 by hand) wakes it, and A
+  is sent
+- `bt-usb-connected`: the module reports its connection after the switch went
+  to USB (#46): it was stopped, and gets no keep-alive bytes
 - `bt-idle-sleep`: Bluetooth, connected, idle past the 10 minute limit (the
   script moves the idle timestamp back): first-level sleep, STOP mode with the
   module left on. Pressing A wakes it and A is sent. Idle again, the RTC alarm

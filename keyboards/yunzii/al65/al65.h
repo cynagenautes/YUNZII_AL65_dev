@@ -94,7 +94,9 @@ void al65_battery_report_again(void); // after a sleep: send the level again
 #    define AL65_IDLE_SLEEP_MS 600000 // 10 minutes
 #endif
 void al65_sleep_task(void);
-extern uint32_t al65_idle_since; // the last key, connection or wake-up
+/* The last key, connection or wake-up, or when the 10 minutes ran out with a
+ * key held down */
+extern uint32_t al65_idle_since;
 
 /* rtc_alarm.c */
 extern volatile bool al65_rtc_alarm_fired;
