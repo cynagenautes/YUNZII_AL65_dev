@@ -65,7 +65,8 @@ USB. `run.sh` adds what the firmware needs to reach its main loop:
 
 - `models/rcc_cfgr.py`: clock switch status follows the switch request
 - `models/dwt.py`: a cycle counter for ChibiOS polled delays (`wait_us`)
-- `models/adc.py`: ADC1 with fixed readings (battery about 3.9 V, 76 %),
+- `models/adc.py`: ADC1 with fixed readings (battery about 3.9 V, 76 %;
+  a scenario can set another one, see the top of the file),
   read polled (the vendor firmware) or through DMA (ChibiOS' ADC driver, the
   port): then the model writes the readings to the memory DMA1 channel 1
   points at, sets its flags and raises its interrupt
@@ -98,6 +99,10 @@ firmware sends them):
   (`55 02 09 4C`), then an NKRO frame with A pressed and one with nothing
 - `24g`: 2.4G switch position: start command for mode 4
 - `usb`: USB switch position: the module stop command
+- `usb-empty-battery`: the same with USB power and a battery that reads 0 % at
+  boot: no second-level sleep, the keyboard stays on the bus and A is sent (#44)
+- `bt-empty-battery`: Bluetooth, 0 % and no USB power: second-level sleep;
+  plugging in the USB cable wakes the keyboard and it stays awake
 - `24g-sleep`: 2.4G; the dongle reports the PC asleep, the firmware stops the
   module and enters STOP mode. A 1 ms bounce on a row must not wake it
   (`key_debounce()` goes back to sleep when the interrupt came from the matrix

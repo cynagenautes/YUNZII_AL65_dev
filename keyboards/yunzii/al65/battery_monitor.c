@@ -95,9 +95,13 @@ battery_charge_t al65_battery_charge(void) {
     return charge.state;
 }
 
-/* 0 % and not charging, from a real reading (a failed one leaves it 0) */
+/* 0 % and no USB power, from a real reading (a failed one leaves it 0). Asks
+ * for the cable itself: the charge state follows it up to 100 ms late, and at
+ * boot sleep.c would take a keyboard with USB power off the bus until the next
+ * key (issue #44). The charge state still counts: a short drop of USB power is
+ * no unplug (battery_level.c). */
 bool al65_battery_empty(void) {
-    return value > 0 && level.shown == 0 && charge.state == BATTERY_NOT_CHARGING;
+    return value > 0 && level.shown == 0 && charge.state == BATTERY_NOT_CHARGING && !plugged();
 }
 
 bool al65_battery_low(void) {
