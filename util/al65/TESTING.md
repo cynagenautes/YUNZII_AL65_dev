@@ -81,6 +81,9 @@ USB. `run.sh` adds what the firmware needs to reach its main loop:
 - `ICSR.RETTOBASE` is not modelled, so ChibiOS would never switch threads on
   interrupt exit: `run.sh` patches the check in `__port_irq_epilogue` in the
   simulator's memory (not the ELF) to test `EXC_RETURN` instead
+- STOP mode stops the system tick (SysTick), as the hardware does: a tick
+  just after the WFI could still end Renode's STOP, in some builds and not in
+  others
 - key A (matrix [2,1]) wired so it can be pressed from the script, its row
   also to EXTI line 2 (the GPIO model does not pass inputs on to EXTI), so a
   key edge ends STOP mode
