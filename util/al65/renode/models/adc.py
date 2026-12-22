@@ -7,10 +7,15 @@
 # with ADON and DMA), the readings of the whole sequence (SQR1 L, SQR3) go straight to the memory
 # DMA1 channel 1 points at (CMAR1, CNDTR1 transfers of 16 bits), its transfer-complete flags are
 # set (dma.py) and its interrupt (IRQ 11) raised.
+#
+# A scenario sets another battery reading by writing it to offset 0x3FC (0x400127FC), which is
+# no register of the ADC: 2617 gives battery_value 3100 (0 %).
 # (No functions: the script's names are not visible inside them.)
 if request.IsInit:
     regs = {}
     READING = {9: 3292, 17: 1489}
+elif request.IsWrite and request.Offset == 0x3FC:
+    READING[9] = request.Value
 elif request.IsWrite:
     before = regs.get(request.Offset, 0)
     regs[request.Offset] = request.Value

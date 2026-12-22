@@ -11,7 +11,7 @@
  *     minutes the RTC alarm (rtc_alarm.c) moves it on to the second level.
  *   - second-level sleep: the module off too. On the RTC alarm, when a
  *     wireless mode could not connect for 20 s (pair: 60 s), when the 2.4G
- *     dongle says the PC sleeps, and at 0 % battery without charging. A key
+ *     dongle says the PC sleeps, and at 0 % battery without USB power. A key
  *     wakes it and the module starts again on the switch's mode.
  *   - both are woken by a key (rows on EXTI; a bounce sleeps again), the USB
  *     cable and the mode switch.
