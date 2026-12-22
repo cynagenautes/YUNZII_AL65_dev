@@ -125,9 +125,22 @@ sysbus.usart1 CreateFileBackend @$1 true
 cpu AddHook \`sysbus GetSymbolAddress "_unhandled_exception"\` "self.Log(LogLevel.Error, 'FAULT unhandled exception')"
 cpu AddHook \`sysbus GetSymbolAddress "chSysHalt"\` "self.Log(LogLevel.Error, 'FAULT chSysHalt')"
 $report_hooks
+$stopped_tick
 logLevel 3
 EOF
 }
+
+# STOP mode stops the system tick with the CPU clock. Renode's SysTick can
+# still raise a tick that falls into the few microseconds after the WFI: it
+# ends the STOP, and the firmware takes that for the USB cable or the switch.
+# Whether one falls there changes with every build. So stop it at the WFI in
+# go_to_sleep(), and start it again behind it (the port only).
+stop_at=$("$OBJDUMP" -d "$ELF" | awk '/^[0-9a-f]+ </ {f = $2} f == "<go_to_sleep>:" && $3 == "wfi" {sub(":", "", $1); if (!n++) print $1}')
+stopped_tick=""
+if [ -n "$stop_at" ]; then
+    stopped_tick="cpu AddHook 0x$stop_at \"self.Bus.WriteDoubleWord(0xE000E010, self.Bus.ReadDoubleWord(0xE000E010) & ~1)\"
+cpu AddHook $(printf '0x%x' $((0x$stop_at + 2))) \"self.Bus.WriteDoubleWord(0xE000E010, self.Bus.ReadDoubleWord(0xE000E010) | 1)\""
+fi
 
 head -c 8192 /dev/zero | tr '\0' '\377' > "$WORK/ff8k.bin"
 
