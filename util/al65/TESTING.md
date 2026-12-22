@@ -113,9 +113,10 @@ firmware sends them):
   interrupt wakes it instead (raised by hand, the RTC is not modelled): the
   firmware goes on to the second-level sleep and stops the module
 
-`SCENARIOS="boot usb"` runs only those; a name that is no scenario fails. CI runs them all on the port
-(`RENODE_SCENARIOS` in the workflow): since stage 4 it does what the vendor
-firmware does in every one of them.
+`SCENARIOS="boot usb"` runs only those; a name that is no scenario fails. CI
+runs them all on the port (`RENODE_SCENARIOS` in the workflow). They expect
+what the vendor firmware does, except where an issue named with the scenario
+says why the port differs.
 
 Every scenario must run to its end: the script logs a mark after its last
 line, and a log without it fails. A Renode that stopped half way (out of
