@@ -9,6 +9,8 @@
  *     The MCU stops (STOP mode), the module stays on and connected. A key
  *     wakes it and the next report first wakes the module. After 26 more
  *     minutes the RTC alarm (rtc_alarm.c) moves it on to the second level.
+ *     A key held down all that time is no idle keyboard: the 10 minutes
+ *     start over (issue #43).
  *   - second-level sleep: the module off too. On the RTC alarm, when a
  *     wireless mode could not connect for 20 s (pair: 60 s), when the 2.4G
  *     dongle says the PC sleeps, and at 0 % battery without charging. A key
@@ -228,6 +230,17 @@ static void usb_suspend_task(void) {
     }
 }
 
+/* QMK's activity time only moves when the matrix changes, so a key held down
+ * does not count there. Asleep, its release would be taken for a bounce and
+ * never be sent: the host, still connected through the module, would keep the
+ * key pressed (issue #43). */
+static bool any_key_held(void) {
+    for (uint8_t row = 0; row < MATRIX_ROWS; row++) {
+        if (matrix_get_row(row)) return true;
+    }
+    return false;
+}
+
 void al65_sleep_task(void) {
     static uint32_t last_activity;
     static bool     was_connected;
@@ -257,7 +270,11 @@ void al65_sleep_task(void) {
             if (module_host_suspended()) {
                 second_level_sleep(); // 2.4G: the PC sleeps
             } else if (timer_elapsed32(al65_idle_since) >= AL65_IDLE_SLEEP_MS) {
-                first_level_sleep();
+                if (any_key_held()) {
+                    al65_idle_since = timer_read32();
+                } else {
+                    first_level_sleep();
+                }
             }
             break;
         case LINK_CONNECTING:

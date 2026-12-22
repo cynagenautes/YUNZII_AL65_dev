@@ -13,6 +13,11 @@
 #   bt-idle-sleep  Bluetooth, connected and idle: first-level sleep (STOP
 #         mode, module left on); a key press wakes it; idle again, the RTC
 #         alarm wakes it instead and it goes on to the second-level sleep
+#   bt-hold-idle  Bluetooth, connected: A held down as the idle limit passes:
+#         no sleep, the keep-alive bytes on time, its release sent (#43);
+#         with no key down it sleeps, and the USB cable wakes it
+#   bt-usb-connected  the module reports its connection after the switch went
+#         to USB (#46): it was stopped, and is sent no keep-alive bytes
 #   boot  USB switch position: the firmware boots without a fault, and
 #         pressing / releasing A sends a keyboard report with A, then an
 #         empty one (the reports the firmware hands to the host driver; USB
@@ -327,6 +332,71 @@ emulation RunFor \"1\"" \
 idle_var=wireless_no_operation_time
 if "$NM" "$ELF" | awk '$3 == "al65_idle_since" {found = 1} END {exit !found}'; then idle_var=al65_idle_since; fi
 idle_10min="sysbus WriteDoubleWord \`sysbus GetSymbolAddress \"$idle_var\"\` 0xFFF00000"
+
+# Bluetooth, connected (issue #43). The idle limit is made to pass as above.
+# At half the CPU speed: it is mostly waiting. One phase each:
+#   - A pressed 4 s after the connection: sent
+#   - held down, the idle limit passes 6 s after the press: nothing up to
+#     7.5 s. No sleep, and no keep-alive bytes 8 s after the connection: a key
+#     puts them 8 s off, as every report does in the vendor firmware
+#   - and on to 8.5 s: the keep-alive bytes, on time. Asleep there are none;
+#     put off by the idle time starting over they would come at 14 s
+#   - A released: sent. Asleep, the release is taken for a bounce, and the host
+#     keeps A pressed until the next key
+#   - idle with no key down, 9 s: asleep, so no keep-alive bytes
+#   - the USB cable plugged in: awake, the battery level is sent again, after
+#     the wake-up bytes and one start command
+#   - A pressed and released: sent
+keep_alive="$(zeros 5)"
+run bt-hold-idle "
+cpu PerformanceInMips 36
+emulation RunFor \"1.5\"
+$(module_says 55 03 00 01 00)
+emulation RunFor \"4\"
+phase
+sysbus.gpioPortA.keyA Press
+emulation RunFor \"0.3\"
+phase
+emulation RunFor \"5.7\"
+$idle_10min
+emulation RunFor \"1.5\"
+phase
+emulation RunFor \"1\"
+phase
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"0.3\"
+phase
+$idle_10min
+emulation RunFor \"9\"
+phase
+sysbus.gpioPortB OnGPIO 9 true
+sysbus.exti OnGPIO 9 true
+emulation RunFor \"1.5\"
+phase
+sysbus.gpioPortA.keyA Press
+emulation RunFor \"0.1\"
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"0.3\"" \
+    "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $nkro_a | | $keep_alive | $nkro_none | | $wake_up $(start_cmd 1) 55 02 09 4c | $nkro_a $nkro_none" false true
+
+# Bluetooth, connected, and the switch goes to USB: the module is stopped. It
+# still reports "connected" (issue #46): no keep-alive bytes may go to it, in
+# the 8.5 s that follow. Then back to Bluetooth: it is started again.
+run bt-usb-connected "
+cpu PerformanceInMips 36
+emulation RunFor \"1.5\"
+$(module_says 55 03 00 01 00)
+emulation RunFor \"0.5\"
+phase
+sysbus.gpioPortC OnGPIO 15 true
+emulation RunFor \"0.5\"
+$(module_says 55 03 00 01 00)
+emulation RunFor \"8.5\"
+phase
+sysbus.gpioPortC OnGPIO 15 false
+emulation RunFor \"0.5\"" \
+    "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $wake_up $module_stop | $wake_up $(start_cmd 1) $(start_cmd 1)" false true
+
 run bt-idle-sleep "
 emulation RunFor \"3\"
 $(module_says 55 03 00 01 00)
