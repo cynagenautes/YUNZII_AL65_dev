@@ -30,8 +30,9 @@
  * The vendor firmware waited in place after every frame (8 ms on Bluetooth,
  * 2 ms on 2.4 GHz, 350 ms after a wake-up) and so stopped the main loop
  * (issue #6). Here frames go into a queue that module_task() sends at the
- * same pace. A change of connection state, or a new command, drops the
- * reports still queued: they were meant for the previous link (issue #20).
+ * same pace. A change of connection state drops the reports still queued:
+ * they were meant for the previous link (issue #20). A new command drops all
+ * that is queued, older commands too (issue #47).
  */
 
 #include "module.h"
@@ -115,7 +116,7 @@ static void forget_sent_reports(void) {
     memset(&last_mouse, 0, sizeof(last_mouse));
 }
 
-/* Drop the reports not sent yet; commands stay. */
+/* The link came or went: drop the reports not sent yet; commands stay. */
 static void drop_reports(void) {
     uint8_t kept = 0;
     for (uint8_t i = 0; i < tx_count; i++) {
@@ -169,13 +170,16 @@ static uint8_t valid_mode(uint8_t m) {
     return m >= MODULE_BT1 && m <= MODULE_24G ? m : MODULE_BT1;
 }
 
-/* A new command: what was queued for the old link goes, and so does the
- * link until the module reports it again. */
+/* A new command (start, pair, stop) replaces the last one: whatever is still
+ * queued goes, commands too, or the module would first be told to pair or
+ * connect as asked before (issue #47). So does the link, until the module
+ * reports it again. */
 static void new_command(uint8_t new_mode) {
     mode               = new_mode;
     wake_before_report = false;
     set_connected(false);
-    drop_reports();
+    tx_count = 0;
+    forget_sent_reports();
     host_suspended = false;
 }
 

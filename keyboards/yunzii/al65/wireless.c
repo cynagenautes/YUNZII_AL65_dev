@@ -104,8 +104,13 @@ static void set_link(enum link_state l) {
     link_since = timer_read32();
 }
 
+/* The host key (AL_BT1-3, AL_24G) that is down, for its long press */
+static uint16_t held_key;
+static uint32_t held_since;
+
 static void enter_mode(uint8_t m) {
-    mode = m;
+    mode     = m;
+    held_key = 0; // a long press is for the mode it began in (issue #45)
     if (saved_data()->pair_after_reset) {
         saved.pair_after_reset = false; // once, whatever the mode (vendor)
         save();
@@ -198,9 +203,6 @@ bool al65_host_reachable(void) {
 }
 
 /* ---- Host keys: Fn+Q/W/E (AL_BT1-3) and Fn+R (AL_24G) ---- */
-
-static uint16_t held_key;
-static uint32_t held_since;
 
 bool al65_wireless_key(uint16_t keycode, bool pressed) {
     bool ours = (mode == AL65_MODE_BT && keycode >= AL_BT1 && keycode <= AL_BT3) || (mode == AL65_MODE_24G && keycode == AL_24G);
