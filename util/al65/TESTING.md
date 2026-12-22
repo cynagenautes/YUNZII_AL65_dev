@@ -148,22 +148,6 @@ firmware sends them):
   interrupt wakes it instead (raised by hand, the RTC is not modelled): the
   firmware goes on to the second-level sleep and stops the module
 
-The LED scenarios go by what the hooks log: each frame sent (`ws2812_flush`)
-and each frame RGB Matrix or rgblight finishes (`keys_flush`,
-`underglow_flush`). A frame is plain when it is the last finished key frame
-and the last finished underglow frame, LED for LED: what every frame must be
-while no indicator shows. And whenever a part finishes a frame that differs
-from its one before, a frame must be sent within 3 ms: the frames may not
-stop coming while the parts go on changing. They take their times from the
-instructions executed, logged with each of those.
-
-A check that does not run to its end, awk stopping on an error in its
-program for one, fails its scenario like a finding: its messages and exit
-status count, not only what it prints. That clock runs behind the emulation's, the CPU waits while
-booting, so the scenarios log a mark with the same count (and the LED power,
-A7) at each step and the checks go by the marks. A scenario that changes
-the firmware's memory fails when the ELF does not have the symbol.
-
 `SCENARIOS="boot usb"` runs only those. CI runs them all on the port
 (`RENODE_SCENARIOS` in the workflow): since stage 4 it does what the vendor
 firmware does in every one of them.
@@ -175,6 +159,31 @@ phase).
 A scenario can name the output of a known bug: it is reported as `known`
 without failing, and turns `ok` once the fix lands (then drop the known output
 from `run.sh`). None at the moment.
+
+The LED scenarios go by what the hooks log: each frame sent (`ws2812_flush`)
+and each frame RGB Matrix or rgblight finishes (`keys_flush`,
+`underglow_flush`). A frame is plain when it is the last finished key frame
+and the last finished underglow frame, LED for LED: what every frame must be
+while no indicator shows. And whenever a part finishes a frame that differs
+from its one before, a frame must be sent within 3 ms: the frames may not
+stop coming while the parts go on changing.
+
+Their times are the instructions executed, logged with each of those events.
+That clock runs behind the emulation's (the CPU waits while booting), so the
+scenarios log a mark with the same count (and the LED power, A7) at each step
+and the checks go by the marks.
+
+A check that does not run to its end, awk stopping on an error in its program
+for one, fails its scenario like a finding: its messages and exit status count,
+not only what it prints. A scenario that changes the firmware's memory fails
+when the ELF does not have the symbol.
+
+`24g-sleep` and `bt-idle-sleep` also check the LEDs (#53): at every STOP (a hook
+on the `WFI` in `go_to_sleep()`) the last frame sent is dark and the LED power is
+off, and once awake the LEDs are lit again. The other path to dark LEDs, the PC
+asleep over USB (`usb_suspend_task()`), is not covered: USB is not modelled. On
+the keyboard: put the PC to sleep with the cable in, the LEDs go dark, and come
+back when it wakes.
 
 In the emulator any interrupt ends `WFI`, also in STOP mode, where the real
 MCU only wakes on EXTI lines: do not send module bytes to a sleeping keyboard

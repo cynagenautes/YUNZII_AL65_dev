@@ -15,36 +15,31 @@
  * hooks because QMK does not call those while the key lighting is off, and
  * the vendor firmware shows them then too.
  *
- * A frame is sent when what it shows has changed (issues #9, #39), and
- * that is looked for where it is cheap:
+ * A frame is sent when something it is made from has changed (issues #9,
+ * #39), and that is looked for where it is cheap, not on every pass of the
+ * main loop:
  *
  *   - when RGB Matrix or rgblight has finished drawing a frame (their
- *     driver's flush), it is compared with the last one of that part: the
- *     keys every 16 ms, the underglow at its effect's own pace (20 ms for
- *     the default rainbow swirl). The vendor firmware sent the underglow
- *     only with the keys, so it showed at 16 / 32 ms steps; here each part
- *     shows when it is drawn
+ *     driver's flush), it is compared with the last one of that part. Each
+ *     part shows at its own pace: the keys every 16 ms, the underglow as its
+ *     effect says (20 ms for the default rainbow swirl; the vendor firmware
+ *     sent it only with the keys, at 16 / 32 ms steps)
  *   - the indicators are looked at once a millisecond, all in one place
  *     (current_overlay()), so that a key held for a few milliseconds
  *     (AL_WHTE, AL_BATT) still shows and none of them has to say that it
  *     changed
  *
- * Two earlier ways cost more: looking at the indicators on every pass of
- * the main loop (about 7,900 a second), and sending every frame drawn
- * whether it differed or not: making a frame and turning it into the
- * WS2812 driver's PWM buffer takes about 45,000 instructions, comparing a
- * part a few hundred.
+ * A part that changes under an indicator that covers it (all white, low
+ * battery, asleep) still has the same frame sent again (issue #59).
  *
- * Each part is drawn into its own buffer (keys_drawing, underglow_drawing)
- * and a finished frame is copied to the one frames are made from (keys,
- * underglow). RGB Matrix draws a frame over several passes of the main
- * loop: a frame sent meanwhile, for the underglow, is made from the last
- * whole key frame, not a half-drawn one. rgblight draws a frame in one
- * call today; the underglow is kept the same way so that this does not
- * rest on it. That is as far as it goes: the WS2812 driver streams its
- * PWM buffer to the chain all the time (circular DMA) and is rewritten
- * under it, so the chain can still get one pass (about 5 ms) with part of
- * the old frame and part of the new (issue #41).
+ * Each part is drawn into its own buffer (keys_drawing, underglow_drawing),
+ * and a finished frame that differs is copied to the one frames are made from
+ * (keys, underglow). RGB Matrix draws a frame over several passes of the main
+ * loop: a frame sent meanwhile, for the underglow, has the last whole key
+ * frame, not a half-drawn one. That is as far as it goes: the WS2812 driver
+ * streams its PWM buffer to the chain all the time (circular DMA) and is
+ * rewritten under it, so by calculation most new frames first reach the chain
+ * mixed with the old one, for one pass (about 5 ms, issue #41).
  *
  * When it is all dark, the LED power (A7) is switched off.
  */
@@ -81,11 +76,12 @@ typedef struct {
     uint8_t r, g, b;
 } pixel_t;
 
-static pixel_t  keys_drawing[KEY_LEDS]; // RGB Matrix draws here
-static pixel_t  keys[KEY_LEDS];         // its last finished frame
-static pixel_t  underglow_drawing[UNDERGLOW_LEDS]; // rgblight draws here
-static pixel_t  underglow[UNDERGLOW_LEDS];         // its last finished frame
-static bool     frame_due = true; // a part or an indicator changed: send a frame
+/* RGB Matrix and rgblight draw into the first, the second is their last
+ * finished frame */
+static pixel_t keys_drawing[KEY_LEDS], keys[KEY_LEDS];
+static pixel_t underglow_drawing[UNDERGLOW_LEDS], underglow[UNDERGLOW_LEDS];
+
+static bool frame_due = true; // a part or an indicator changed: send a frame
 
 bool    al65_led_white;
 uint8_t al65_led_reset_flash = AL65_RESET_FLASH_NONE;
@@ -169,7 +165,7 @@ typedef struct {
     uint8_t reset_flash;
     bool    battery_low, low_blink_on, charging_led;
     uint8_t battery_query; // 0, or the level shown + 1 while AL_BATT is held
-    bool    host_led; // the wireless host's LED (wireless.c)
+    bool    host_led;      // the wireless host's LED (wireless.c)
     uint8_t host_led_index;
     pixel_t host_led_color;
 } overlay_t;

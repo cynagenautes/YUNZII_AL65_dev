@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Boot the AL65 firmware ELF in Renode (STM32F103 platform) and check what it
-# sends to the wireless module on USART1 in three scenarios:
+# sends to the wireless module on USART1, and what its LEDs show:
 #
 #   bt    BT switch position: module wake-up and "BT1" start command; the
 #         module then reports "connected", the firmware sends the battery
@@ -31,6 +31,8 @@
 #         and go again, on animated, still and dark LEDs
 #   leds-cost  the port only: the instructions the LEDs take, animated and
 #         still, and the longest frame, stay under their limits
+#   24g-sleep and bt-idle-sleep also check the LEDs: dark and their power (A7)
+#         off at every STOP, lit once awake (#53)
 #
 # The expected output is what the vendor firmware (keyboards/smart_kb16) does.
 # The port to current QMK (keyboards/yunzii/al65, issue #13) is checked
@@ -177,6 +179,16 @@ frame_hook() {
 }
 report_hooks+=$'\n'"$(frame_hook)"
 
+# Entering STOP mode (the port only): the WFI in go_to_sleep(), logged as
+# "STOP <A7>".
+stop_hook() {
+    local at
+    at=$("$OBJDUMP" -d "$ELF" | awk '/^[0-9a-f]+ </ {f = $2} f == "<go_to_sleep>:" && $3 == "wfi" {sub(":", "", $1); print $1; exit}')
+    [ -n "$at" ] || return 0
+    echo "cpu AddHook 0x$at \"self.Log(LogLevel.Error, 'STOP %d' % ((self.Bus.ReadDoubleWord(0x4001080C) >> 7) & 1))\""
+}
+report_hooks+=$'\n'"$(stop_hook)"
+
 # What a check of the log finds wrong, on one line; nothing if all is well.
 # A check that does not run to its end (awk stops on an error in its
 # program, or on its input) has found something wrong: its messages and its
@@ -206,6 +218,29 @@ leds_check() { # $1 log; prints what is wrong, nothing if all is well
             for (j = 1; j <= 5; j++) if (led[147 + j] != led[68 + tail[j]]) print "LED " 147 + j " is not a copy of underglow LED " tail[j]
             if (pwr != 1) print "LED power (A7) off"
         }'
+}
+
+# A scenario with the mark "asleep": at every STOP the last frame sent is dark and the LED power (A7)
+# is off (issue #53). The scenario marks where it expects the keyboard asleep
+# ("MARK asleep", at least one STOP since the mark before) and awake ("MARK
+# awake": the last frame is lit and A7 on), and ends with a mark.
+leds_sleep_check() { # $1 log; prints what is wrong, nothing if all is well
+    { tr -d '\r' < "$1" | grep -o 'MARK [a-z0-9_]* [0-9]* [01]\|FRAME [01] [0-9]* [0-9a-f]*\|STOP [01]' || true; } | awk '
+        $1 == "FRAME" { hex = $4 }
+        $1 == "STOP" {
+            stops++; all++
+            if (hex == "") print "STOP " all ": no LED frame sent before"
+            else if (hex !~ /^0+$/) print "STOP " all ": LEDs lit"
+            if ($2 != 0) print "STOP " all ": LED power (A7) on"
+        }
+        $1 == "MARK" {
+            marks++; seen[$2]++
+            if ($2 == "asleep" && !stops) print "mark " marks ": not asleep, no STOP"
+            if ($2 == "awake" && (hex == "" || hex ~ /^0+$/)) print "mark " marks ": awake, but the LEDs are dark"
+            if ($2 == "awake" && $4 != 1) print "mark " marks ": awake, but the LED power (A7) is off"
+            stops = 0
+        }
+        END { if (!seen["asleep"] || !seen["awake"]) print "marks missing in the log" }'
 }
 
 # The LED scenarios below turn the instructions executed, logged with each
@@ -530,6 +565,7 @@ run() {
     [ -z "${leds_timing:-}" ] || led_check=leds_timing_check
     [ -z "${leds_idle:-}" ] || led_check=leds_idle_check
     [ -z "${leds_cost:-}" ] || led_check=leds_cost_check
+    [[ "$2" != *"MARK asleep"* ]] || led_check=leds_sleep_check
     [ -z "$led_check" ] || led_found=$(findings "$led_check" "$WORK/$name.log")
     if [ -n "${leds_cost:-}" ] && [ -z "$led_found" ]; then
         led_summary=$(leds_cost_summary "$WORK/$name.log" 2>&1) || led_found="the figures could not be worked out: $led_summary"
@@ -727,18 +763,22 @@ run 24g-sleep "
 emulation RunFor \"1.5\"
 $(module_says 55 03 00 04 00)
 emulation RunFor \"0.5\"
+$(mark awake)
 $(module_says 55 03 02 04 AA)
 emulation RunFor \"0.5\"
+$(mark asleep)
 phase
 sysbus.gpioPortA.keyA Press
 emulation RunFor \"0.001\"
 sysbus.gpioPortA.keyA Release
 emulation RunFor \"0.5\"
+$(mark asleep)
 phase
 sysbus.gpioPortA.keyA Press
 emulation RunFor \"0.1\"
 sysbus.gpioPortA.keyA Release
 emulation RunFor \"1.5\"
+$(mark awake)
 phase
 $(module_says 55 03 00 04 00)
 emulation RunFor \"1\"" \
@@ -764,18 +804,22 @@ $(module_says 55 03 00 01 00)
 emulation RunFor \"0.5\"
 $idle_10min
 emulation RunFor \"0.5\"
+$(mark asleep)
 phase
 sysbus.gpioPortA.keyA Press
 emulation RunFor \"0.1\"
 sysbus.gpioPortA.keyA Release
 emulation RunFor \"1\"
+$(mark awake)
 phase
 $idle_10min
 emulation RunFor \"0.5\"
+$(mark asleep)
 sysbus Tag <0x40002804, 0x40002807> \"RTC_CRL\" 0x0000002A
 sysbus.nvic OnGPIO 41 true
 sysbus.nvic OnGPIO 41 false
-emulation RunFor \"1\"" \
+emulation RunFor \"1\"
+$(mark asleep)" \
     "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $wake_up $(start_cmd 1) $nkro_a $nkro_none | $wake_up $module_stop" false true
 
 exit $fail
