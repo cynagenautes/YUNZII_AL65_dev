@@ -15,10 +15,33 @@
  * hooks because QMK does not call those while the key lighting is off, and
  * the vendor firmware shows them then too.
  *
- * A frame is only sent when something in it changed (issue #9), once RGB
- * Matrix or rgblight has finished drawing (their driver's flush; RGB Matrix
- * draws a frame over several passes of the main loop). When it is all dark,
- * the LED power (A7) is switched off.
+ * A frame is sent when something it is made from has changed (issues #9,
+ * #39), and that is looked for where it is cheap, not on every pass of the
+ * main loop:
+ *
+ *   - when RGB Matrix or rgblight has finished drawing a frame (their
+ *     driver's flush), it is compared with the last one of that part. Each
+ *     part shows at its own pace: the keys every 16 ms, the underglow as its
+ *     effect says (20 ms for the default rainbow swirl; the vendor firmware
+ *     sent it only with the keys, at 16 / 32 ms steps)
+ *   - the indicators are looked at once a millisecond, all in one place
+ *     (current_overlay()), so that a key held for a few milliseconds
+ *     (AL_WHTE, AL_BATT) still shows and none of them has to say that it
+ *     changed
+ *
+ * A part that changes under an indicator that covers it (all white, low
+ * battery, asleep) still has the same frame sent again (issue #59).
+ *
+ * Each part is drawn into its own buffer (keys_drawing, underglow_drawing),
+ * and a finished frame that differs is copied to the one frames are made from
+ * (keys, underglow). RGB Matrix draws a frame over several passes of the main
+ * loop: a frame sent meanwhile, for the underglow, has the last whole key
+ * frame, not a half-drawn one. That is as far as it goes: the WS2812 driver
+ * streams its PWM buffer to the chain all the time (circular DMA) and is
+ * rewritten under it, so by calculation most new frames first reach the chain
+ * mixed with the old one, for one pass (about 5 ms, issue #41).
+ *
+ * When it is all dark, the LED power (A7) is switched off.
  */
 
 #include "al65.h"
@@ -53,10 +76,12 @@ typedef struct {
     uint8_t r, g, b;
 } pixel_t;
 
-static pixel_t keys[KEY_LEDS];
-static pixel_t underglow[UNDERGLOW_LEDS];
-static bool    changed;            // a pixel changed since the last frame
-static bool    frame_dirty = true; // and its effect finished drawing
+/* RGB Matrix and rgblight draw into the first, the second is their last
+ * finished frame */
+static pixel_t keys_drawing[KEY_LEDS], keys[KEY_LEDS];
+static pixel_t underglow_drawing[UNDERGLOW_LEDS], underglow[UNDERGLOW_LEDS];
+
+static bool frame_due = true; // a part or an indicator changed: send a frame
 
 bool    al65_led_white;
 uint8_t al65_led_reset_flash = AL65_RESET_FLASH_NONE;
@@ -65,12 +90,7 @@ bool    al65_led_battery_query;
 static bool suspended;
 
 static void set_pixel(pixel_t *p, uint8_t r, uint8_t g, uint8_t b) {
-    if (p->r != r || p->g != g || p->b != b) {
-        p->r        = r;
-        p->g        = g;
-        p->b    = b;
-        changed = true;
-    }
+    *p = (pixel_t){r, g, b};
 }
 
 /* ---- RGB Matrix: the key LEDs ---- */
@@ -81,26 +101,23 @@ static void keys_init(void) {
 
 static void keys_set_color(int index, uint8_t r, uint8_t g, uint8_t b) {
     if (index >= 0 && index < KEY_LEDS) {
-        set_pixel(&keys[index], r, g, b);
+        set_pixel(&keys_drawing[index], r, g, b);
     }
 }
 
 static void keys_set_color_all(uint8_t r, uint8_t g, uint8_t b) {
     for (int i = 0; i < KEY_LEDS; i++) {
-        set_pixel(&keys[i], r, g, b);
+        set_pixel(&keys_drawing[i], r, g, b);
     }
 }
 
-/* Drawing done: al65_lighting_task() sends the frame if it changed. */
-static void drawn(void) {
-    if (changed) {
-        changed     = false;
-        frame_dirty = true;
-    }
-}
-
+/* A frame finished: if it differs from the last one, al65_lighting_task()
+ * sends a frame on this pass. */
 static void keys_flush(void) {
-    drawn();
+    if (memcmp(keys, keys_drawing, sizeof(keys)) != 0) {
+        memcpy(keys, keys_drawing, sizeof(keys));
+        frame_due = true;
+    }
 }
 
 const rgb_matrix_driver_t rgb_matrix_driver = {
@@ -116,18 +133,21 @@ static void underglow_init(void) {}
 
 static void underglow_set_color(int index, uint8_t r, uint8_t g, uint8_t b) {
     if (index >= 0 && index < UNDERGLOW_LEDS) {
-        set_pixel(&underglow[index], r, g, b);
+        set_pixel(&underglow_drawing[index], r, g, b);
     }
 }
 
 static void underglow_set_color_all(uint8_t r, uint8_t g, uint8_t b) {
     for (int i = 0; i < UNDERGLOW_LEDS; i++) {
-        set_pixel(&underglow[i], r, g, b);
+        set_pixel(&underglow_drawing[i], r, g, b);
     }
 }
 
 static void underglow_flush(void) {
-    drawn();
+    if (memcmp(underglow, underglow_drawing, sizeof(underglow)) != 0) {
+        memcpy(underglow, underglow_drawing, sizeof(underglow));
+        frame_due = true;
+    }
 }
 
 const rgblight_driver_t rgblight_driver = {
@@ -145,10 +165,11 @@ typedef struct {
     uint8_t reset_flash;
     bool    battery_low, low_blink_on, charging_led;
     uint8_t battery_query; // 0, or the level shown + 1 while AL_BATT is held
-    bool    host_led; // the wireless host's LED (wireless.c)
+    bool    host_led;      // the wireless host's LED (wireless.c)
     uint8_t host_led_index;
     pixel_t host_led_color;
 } overlay_t;
+_Static_assert(sizeof(overlay_t) == 14, "no padding: two of them are compared with memcmp");
 
 static overlay_t current_overlay(void) {
     /* Caps Lock and Win Lock only show while the host can be reached */
@@ -239,13 +260,30 @@ static void send_frame(const overlay_t *o) {
     gpio_write_pin(LED_POWER_PIN, lit);
 }
 
+static overlay_t indicators; // as the last frame shows them
+
+/* Look at the indicators, and send a frame if they or a part changed: one
+ * frame at most, whatever changed. */
+static void update(void) {
+    overlay_t o = current_overlay();
+    if (memcmp(&o, &indicators, sizeof(o)) != 0) {
+        indicators = o;
+        frame_due  = true;
+    }
+    if (frame_due) {
+        frame_due = false;
+        send_frame(&indicators);
+    }
+}
+
+/* Once a millisecond for the indicators, and on the pass a part finished
+ * drawing (the frame then also carries the indicators as they are now). */
 void al65_lighting_task(void) {
-    static overlay_t last;
-    overlay_t        o = current_overlay();
-    if (frame_dirty || memcmp(&o, &last, sizeof(o)) != 0) {
-        frame_dirty = false;
-        last        = o;
-        send_frame(&o);
+    static uint16_t looked;
+    uint16_t        now = timer_read();
+    if (frame_due || now != looked) {
+        looked = now;
+        update();
     }
 }
 
@@ -254,7 +292,8 @@ void al65_lighting_task(void) {
  * again on wake-up. */
 void al65_lighting_sleep(bool sleeping) {
     suspended = sleeping;
-    al65_lighting_task(); // the dark frame, and A7 low, now
+    frame_due = true;
+    update(); // the dark frame, and A7 low, now: the main loop may stop next
 }
 
 /* RM_TOGG switches the key lighting and the underglow together, on if
