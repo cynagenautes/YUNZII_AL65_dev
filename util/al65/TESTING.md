@@ -15,7 +15,7 @@ on this QMK; build it from `master` before the port lands.
 | Build + VIA | `make yunzii/al65:default SKIP_GIT=yes` then `uv run --no-project python util/al65/check_via_json.py` | builds with no warnings; the VIA JSON (`keyboards/yunzii/al65/al65_via.json`) matches the build | 15 s |
 | Host tests | `make -C util/al65/host_tests` | the vendor's `keyboards/smart_kb16/smart_ble.c` (UART protocol to the wireless module) and `mk650/battery.c`, compiled unchanged against stubs, and the port's `keyboards/yunzii/al65/module.c` against the same bytes | 5 s |
 | QMK unit tests | `make test:all SKIP_GIT=yes -j$(nproc)` | QMK's googletest suites (tap-hold, combos, ...) on this tree's `quantum/` | 2.5 min |
-| Renode | `RENODE=/path/to/renode util/al65/renode/run.sh [elf]` | the real ELF booted on an emulated STM32F103: the keyboard reports, and what reaches the wireless module on USART1 | 3 min |
+| Renode | `RENODE=/path/to/renode util/al65/renode/run.sh [elf]` | the real ELF booted on an emulated STM32F103: the keyboard reports, and what reaches the wireless module on USART1 | 10 s to 2 min per scenario |
 
 ## Vendor code host tests
 
@@ -79,6 +79,9 @@ USB. `run.sh` adds what the firmware needs to reach its main loop:
 - `ICSR.RETTOBASE` is not modelled, so ChibiOS would never switch threads on
   interrupt exit: `run.sh` patches the check in `__port_irq_epilogue` in the
   simulator's memory (not the ELF) to test `EXC_RETURN` instead
+- STOP mode stops the system tick (SysTick), as the hardware does: a tick
+  just after the WFI could still end Renode's STOP, in some builds and not in
+  others
 - key A (matrix [2,1]) wired so it can be pressed from the script, its row
   also to EXTI line 2 (the GPIO model does not pass inputs on to EXTI), so a
   key edge ends STOP mode
@@ -110,9 +113,14 @@ firmware sends them):
   interrupt wakes it instead (raised by hand, the RTC is not modelled): the
   firmware goes on to the second-level sleep and stops the module
 
-`SCENARIOS="boot usb"` runs only those. CI runs them all on the port
-(`RENODE_SCENARIOS` in the workflow): since stage 4 it does what the vendor
-firmware does in every one of them.
+`SCENARIOS="boot usb"` runs only those; a name that is no scenario fails. CI
+runs them all on the port (`RENODE_SCENARIOS` in the workflow). They expect
+what the vendor firmware does, except where an issue named with the scenario
+says why the port differs.
+
+Every scenario must run to its end: the script logs a mark after its last
+line, and a log without it fails. A Renode that stopped half way (out of
+memory, say) would otherwise pass a phase that expects nothing.
 
 A line `phase` in a scenario starts a new capture, so the expected output can
 say when something is sent, not only what (`a | | b`: nothing in the second
