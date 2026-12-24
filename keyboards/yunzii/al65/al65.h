@@ -71,7 +71,8 @@ enum al65_mode {
     AL65_MODE_24G,
     AL65_MODE_NONE = 0xFF, // before the switch was read
 };
-uint8_t al65_mode(void);          // the mode switch
+uint8_t al65_mode(void);            // the mode it is in: the switch, settled
+uint8_t al65_switch_position(void); // the mode the switch says right now
 bool    al65_host_reachable(void); // USB, or the wireless link is up
 /* AL_BT1-3 / AL_24G: true when it acted on the key (its mode is on) */
 bool al65_wireless_key(uint16_t keycode, bool pressed);
@@ -103,6 +104,7 @@ extern volatile bool al65_rtc_alarm_fired;
 bool                 al65_rtc_alarm_init(void);
 void                 al65_rtc_alarm_arm(void);
 void                 al65_rtc_alarm_disarm(void);
+void                 al65_rtc_alarm_clear_flag(void);
 
 /* lighting.c: all dark, LED power off (the keyboard sleeps, or the PC) */
 void al65_lighting_sleep(bool sleeping);

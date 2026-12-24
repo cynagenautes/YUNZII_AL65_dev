@@ -416,13 +416,20 @@ static void test_wake_before_next_report(void) {
     CHECK_EQ(fake_uart_tx_len, 11);
 }
 
-/* module_flush() sends what is queued before returning */
+/* module_flushed() sends what is due, and is true once all of it went out */
 static void test_flush(void) {
     fake_uart_reset();
     module_stop();
     CHECK_EQ(fake_uart_tx_len, 60);
-    module_flush();
+    CHECK(!module_flushed());
+    run(119);
+    CHECK(!module_flushed());
+    CHECK_EQ(fake_uart_tx_len, 60);
+    run(1);
     CHECK_EQ(fake_uart_tx_len, 64);
+    CHECK(!module_flushed()); // and time for the UART to get it out
+    run(10);
+    CHECK(module_flushed());
 }
 
 int main(void) {

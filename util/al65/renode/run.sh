@@ -44,6 +44,16 @@
 #         and go again, on animated, still and dark LEDs
 #   leds-cost  the port only: the instructions the LEDs take, animated and
 #         still, and the longest frame, stay under their limits
+#   sleep-race-key, sleep-race-first, sleep-race-usb, sleep-race-switch,
+#   sleep-race-alarm  a key, the USB cable or the mode switch changes on the
+#         way into STOP mode, up to its WFI: the keyboard does not stay asleep
+#         (#61). sleep-race-first is the first-level sleep: the key is sent
+#   sleep-held-key  2.4G: the PC sleeps with A held down: the keyboard sleeps,
+#         and only a new key wakes it
+#   sleep-alarm-flag  the RTC alarm flag is cleared before each STOP: the MCU
+#         does not stop while it is set (#61)
+#   sleep-stray  2.4G, asleep: a WFI that ends without a key, the USB cable or
+#         the switch having changed goes back to sleep (#61)
 #   24g-sleep and bt-idle-sleep also check the LEDs: dark and their power (A7)
 #         off at every STOP, lit once awake (#53)
 #
@@ -102,6 +112,7 @@ base_script() { # $1: uart dump, $2: C15 (BT_MODE) level, $3: C14 (PRF_MODE) lev
 mach create "al65"
 machine LoadPlatformDescription @platforms/cpus/stm32f103.repl
 machine LoadPlatformDescriptionFromString "rcc_cfgr: Python.PythonPeripheral @ sysbus 0x40021004 { size: 0x4; initable: true; filename: \"$HERE/models/rcc_cfgr.py\" }"
+machine LoadPlatformDescriptionFromString "rtc_crl: Python.PythonPeripheral @ sysbus 0x40002804 { size: 0x4; initable: true; filename: \"$HERE/models/rtc_crl.py\" }"
 machine LoadPlatformDescriptionFromString "dwt: Python.PythonPeripheral @ sysbus 0xE0001000 { size: 0x1000; initable: true; filename: \"$HERE/models/dwt.py\" }"
 machine LoadPlatformDescriptionFromString "adc1: Python.PythonPeripheral @ sysbus 0x40012400 { size: 0x400; initable: true; filename: \"$HERE/models/adc.py\" }"
 machine LoadPlatformDescriptionFromString "dma1: Python.PythonPeripheral @ sysbus 0x40020000 { size: 0x400; initable: true; filename: \"$HERE/models/dma.py\" }"
@@ -113,9 +124,8 @@ sysbus LoadBinary @$WORK/ff8k.bin 0x0807E000
 sysbus WriteDoubleWord 0x080000F0 0xDEADBEEF
 # device signature: 128 KB flash, as the keyboard reports it
 sysbus WriteWord 0x1FFFF7E0 128
-# RCC_CSR: LSI ready (rtc.c waits for it); RTC_CRL: RSF and RTOFF set
+# RCC_CSR: LSI ready (rtc.c waits for it)
 sysbus Tag <0x40021024, 0x40021027> "RCC_CSR" 0x0C000003
-sysbus Tag <0x40002804, 0x40002807> "RTC_CRL" 0x00000028
 cpu VectorTableOffset 0x08002000
 # __port_irq_epilogue: RETTOBASE from EXC_RETURN (see run.sh)
 sysbus WriteWord $(printf '0x%x' $p) 0xF01E
@@ -151,6 +161,8 @@ keyFn: Miscellaneous.Button @ gpioPortA 4
 orA4: Miscellaneous.CombinedInput @ none
     numberOfInputs: 2
     -> gpioPortA@4 | exti@4
+exti:
+    17 -> nvic@41
 gpioPortB:
     2 -> orA2@0 | orA1@0
     3 -> orA4@0
@@ -170,16 +182,23 @@ logLevel 3
 EOF
 }
 
+# The WFI that enters STOP mode: the one that is not ChibiOS' idle thread's.
+# The vendor firmware has none of its own by that rule (it is told apart by
+# al65_sleep_task, the port's).
+stop_at=""
+if "$NM" "$ELF" | awk '$3 == "al65_sleep_task" {found = 1} END {exit !found}'; then
+    stop_at=$("$OBJDUMP" -d "$ELF" | awk '/^[0-9a-f]+ </ {f = $2} f !~ /idle/ && $3 == "wfi" {sub(":", "", $1); print $1}')
+    [ "$(echo "$stop_at" | wc -w)" = 1 ] || { echo "expected one WFI outside the idle thread, found: ${stop_at:-none}: update run.sh"; exit 2; }
+fi
+
 # STOP mode stops the system tick with the CPU clock. Renode's SysTick can
-# still raise a tick that falls into the few microseconds after the WFI: it
-# ends the STOP, and the firmware takes that for the USB cable or the switch.
-# Whether one falls there changes with every build. So stop it at the WFI in
-# go_to_sleep(), and start it again behind it. The vendor firmware has no such
-# function: its tick is left alone, and the output says so.
-stop_at=$("$OBJDUMP" -d "$ELF" | awk '/^[0-9a-f]+ </ {f = $2} f == "<go_to_sleep>:" && $3 == "wfi" {sub(":", "", $1); if (!n++) print $1}')
+# still raise a tick that falls into the few microseconds after the WFI and
+# ends the STOP. Whether one falls there changes with every build. So stop it
+# at the WFI, and start it again behind it (sleep-stray raises one there on
+# purpose). The vendor firmware's tick is left alone, and the output says so.
 stopped_tick=""
 if [ -z "$stop_at" ]; then
-    echo "note: no WFI found in go_to_sleep() (the vendor firmware, or renamed): the tick runs on in STOP mode"
+    echo "note: the vendor firmware: the tick runs on in STOP mode"
 else
     stopped_tick="cpu AddHook 0x$stop_at \"self.Bus.WriteDoubleWord(0xE000E010, self.Bus.ReadDoubleWord(0xE000E010) & ~1)\"
 cpu AddHook $(printf '0x%x' $((0x$stop_at + 2))) \"self.Bus.WriteDoubleWord(0xE000E010, self.Bus.ReadDoubleWord(0xE000E010) | 1)\""
@@ -224,15 +243,63 @@ frame_hook() {
 }
 report_hooks+=$'\n'"$(frame_hook)"
 
-# Entering STOP mode (the port only): the WFI in go_to_sleep(), logged as
-# "STOP <A7>".
-stop_hook() {
-    local at
-    at=$("$OBJDUMP" -d "$ELF" | awk '/^[0-9a-f]+ </ {f = $2} f == "<go_to_sleep>:" && $3 == "wfi" {sub(":", "", $1); print $1; exit}')
-    [ -n "$at" ] || return 0
-    echo "cpu AddHook 0x$at \"self.Log(LogLevel.Error, 'STOP %d' % ((self.Bus.ReadDoubleWord(0x4001080C) >> 7) & 1))\""
+# STOP mode (the port only), at its WFI: "STOP <A7> <ALRF>" before it, "RUN
+# <lines>" behind it: the EXTI lines pending and not masked. With interrupts on their
+# handlers have run by then, so these log "EXTI <lines>" as well. Behind the
+# WFI the system clock is the internal 8 MHz (RCC_CFGR SW), as after a real
+# STOP: whoever wakes has to put it back.
+wake_hooks() {
+    local v
+    [ -n "$stop_at" ] || return 0
+    echo "cpu AddHook 0x$stop_at \"self.Log(LogLevel.Error, 'STOP %d %d' % ((self.Bus.ReadDoubleWord(0x4001080C) >> 7) & 1, (self.Bus.ReadDoubleWord(0x40002804) >> 1) & 1))\""
+    echo "cpu AddHook $(printf '0x%x' $((0x$stop_at + 2))) \"self.Log(LogLevel.Error, 'RUN %d' % (self.Bus.ReadDoubleWord(0x40010414) & self.Bus.ReadDoubleWord(0x40010400))); self.Bus.WriteDoubleWord(0x40021004, self.Bus.ReadDoubleWord(0x40021004) & ~3)\""
+    for v in Vector58 Vector5C Vector60 Vector64 Vector68 Vector9C VectorE0 VectorE4; do
+        echo "cpu AddHook \`sysbus GetSymbolAddress \"$v\"\` \"self.Log(LogLevel.Error, 'EXTI %d' % (self.Bus.ReadDoubleWord(0x40010414) & self.Bus.ReadDoubleWord(0x40010400)))\""
+    done
 }
-report_hooks+=$'\n'"$(stop_hook)"
+report_hooks+=$'\n'"$(wake_hooks)"
+
+# For a scenario: do something at the next STOP, one instruction before the
+# WFI. An interrupt raised there comes before the WFI, if interrupts are on:
+# its handler runs, and then the MCU stops. (Raised at the WFI itself, Renode
+# lets it end the WFI.) $1: a number of its own in the scenario, $2: Python.
+# (The word that arms it is in memory the firmware does not use, as in
+# leds-cost.)
+AT_STOP=$((0x60000100))
+before_stop=$("$OBJDUMP" -d "$ELF" | awk -v at="${stop_at:-none}:" '$1 == at {print prev} {prev = $1; sub(":", "", prev)}')
+at_stop() {
+    echo "sysbus WriteDoubleWord $AT_STOP $1"
+    echo "cpu AddHook 0x${before_stop:-0} \"self.Bus.ReadDoubleWord($AT_STOP) == $1 and (self.Bus.WriteDoubleWord($AT_STOP, 0), $2)\""
+}
+
+# What each phase of a scenario was about, from the log, for the scenarios
+# that say what they expect (wakes="..."): phases separated by " | ", each
+#   - what ended the STOPs in it, in order, a repeated one once: the numbers
+#     of the EXTI lines (0-4 the rows, 9 the USB cable, 14 and 15 the switch,
+#     17 the RTC alarm), or "none", an interrupt that wakes no real STOP
+#   - "awake" or "asleep", as it ended. A phase that goes to sleep and stays
+#     there is "asleep" only. One that never got to the WFI is "awake" only:
+#     the keyboard did not sleep, which is not the same as being woken
+#   - "flagged" with a STOP begun while the RTC alarm flag was set: Renode does
+#     not mind, the MCU's manual says that it does not stop then
+#   - "ticking": the system tick was on right before the WFI (sleep-stray asks)
+#   - "busy" with more than 20 STOPs in it, "slow" awake on the 8 MHz clock
+wake_phases() { # $1 log
+    { tr -d '\r' < "$1" | grep -o 'STOP [01] [01]\|RUN [0-9]*\|EXTI [0-9]*\|PHASE [0-9]*\|TICKING' || true; } | awk '
+        function lines(    i, t) {
+            for (i = 0; i < 18; i++) if (int(mask / 2 ^ i) % 2) t = t (t == "" ? "" : "+") i
+            return t == "" ? "none" : t
+        }
+        function add(m,    i) { for (i = 0; i < 18; i++) if (int(m / 2 ^ i) % 2 && !(int(mask / 2 ^ i) % 2)) mask += 2 ^ i }
+        $1 == "STOP" { asleep = 1; mask = 0; stops++; if ($3 && flagged !~ /flagged/) flagged = flagged "flagged " }
+        $1 == "TICKING" { flagged = flagged "ticking " }
+        $1 == "EXTI" && asleep { add($2) }
+        $1 == "RUN" { add($2); w = lines(); if (w != last) out = out w " "; last = w; asleep = 0 }
+        $1 == "PHASE" {
+            printf "%s%s%s%s%s%s", sep, out, flagged, (stops > 20 ? "busy " : ""), (asleep ? "asleep" : "awake"), (!asleep && $2 != 2 ? " slow" : "")
+            sep = " | "; out = ""; last = ""; flagged = ""; stops = 0
+        }'
+}
 
 # What a check of the log finds wrong, on one line; nothing if all is well.
 # A check that does not run to its end (awk stops on an error in its
@@ -570,7 +637,8 @@ fail=0
 # the output of each phase, separated by "|" (an empty phase: nothing sent).
 # An expected hex of "-" skips the UART check. With reports="..." set for the
 # call, the logged keyboard reports are checked too ("kbd <hex>" or
-# "nkro <hex>", separated by "|").
+# "nkro <hex>", separated by "|"), and with wakes="..." how it slept and what
+# woke it (wake_phases).
 # Only the scenarios named in SCENARIOS, when set.
 known_names=" "
 want() { known_names+="$1 "; [ -z "${SCENARIOS:-}" ] || [[ " $SCENARIOS " == *" $1 "* ]]; }
@@ -589,8 +657,11 @@ run() {
     local name=$1 n=0 body="" line
     want "$name" || return 0
     rm -f "$WORK/$name".*.bin
+    # the end of a phase, with the clock the CPU runs on (RCC_CFGR SWS)
+    local phase_end="python \"print('PHASE %d' % ((self.Machine.SystemBus.ReadDoubleWord(0x40021004) >> 2) & 3))\""
     while IFS= read -r line; do
         if [ "$line" = phase ]; then
+            body+="$phase_end"$'\n'
             body+="sysbus.usart1 CloseFileBackend @$WORK/$name.$n.bin"$'\n'
             n=$((n + 1))
             body+="sysbus.usart1 CreateFileBackend @$WORK/$name.$n.bin true"$'\n'
@@ -599,7 +670,7 @@ run() {
         fi
     done <<< "$2"
     # The mark is the last line of the log: Renode got through the scenario.
-    { base_script "$WORK/$name.0.bin" "$4" "$5"; echo -n "$body"; echo 'cpu Log 3 "AL65 SCENARIO END"'; echo quit; } > "$WORK/$name.resc"
+    { base_script "$WORK/$name.0.bin" "$4" "$5"; echo -n "$body"; echo "$phase_end"; echo 'cpu Log 3 "AL65 SCENARIO END"'; echo quit; } > "$WORK/$name.resc"
     (cd "$(dirname "$(command -v "$RENODE" || echo "$RENODE")")" &&
         timeout 900 "$RENODE" --disable-gui --console --plain -e "include @$WORK/$name.resc" < /dev/null > "$WORK/$name.log" 2>&1) || true
     if ! grep -q "AL65 SCENARIO END" "$WORK/$name.log"; then
@@ -623,6 +694,9 @@ run() {
     local got_reports="" exp_reports
     got_reports=$(grep -o 'REPORT .*' "$WORK/$name.log" | sed 's/^REPORT //; s/ *$//' | paste -sd'|' | sed 's/|/ | /g' || true)
     exp_reports=$(echo "${reports:-}" | tr -s ' ' | sed 's/^ //; s/ $//')
+    local got_wakes="" exp_wakes
+    got_wakes=$(wake_phases "$WORK/$name.log" 2>&1) || got_wakes+=" (the check did not run to its end)"
+    exp_wakes=$(echo "${wakes:-}" | tr -s ' ' | sed 's/^ //; s/ $//')
     # the LED scenarios: what their check finds in the log
     local led_check="" led_found="" led_summary=""
     [ -z "${leds:-}" ] || led_check=leds_check
@@ -634,8 +708,8 @@ run() {
     if [ -n "${leds_cost:-}" ] && [ -z "$led_found" ]; then
         led_summary=$(leds_cost_summary "$WORK/$name.log" 2>&1) || led_found="the figures could not be worked out: $led_summary"
     fi
-    if grep -q "FAULT\|There was an error\|Out of memory" "$WORK/$name.log"; then
-        echo "FAIL $name: $(grep -m1 -o 'FAULT.*\|There was an error.*\|Out of memory' "$WORK/$name.log")"
+    if grep -q "FAULT\|There was an error\|Out of memory\|Python runtime error" "$WORK/$name.log"; then
+        echo "FAIL $name: $(grep -m1 -o 'FAULT.*\|There was an error.*\|Out of memory\|Python runtime error.*' "$WORK/$name.log")"
         fail=1
     elif grep -q '^NOSYM ' "$WORK/$name.log"; then
         echo "FAIL $name: not in the ELF: $(tr -d '\r' < "$WORK/$name.log" | sed -n 's/^NOSYM //p' | sort -u | paste -sd' ')"
@@ -649,6 +723,13 @@ run() {
         echo "FAIL $name: keyboard reports differ"
         echo "  got:      $got_reports"
         echo "  expected: $exp_reports"
+        fail=1
+    elif [ -n "$exp_wakes" ] && [ "$got_wakes" != "$exp_wakes" ]; then
+        echo "FAIL $name: sleeps and wake-ups differ"
+        echo "  got:      $got_wakes"
+        echo "  expected: $exp_wakes"
+        [ "$got" = "$exp" ] || echo "  and UART1: $got"
+        [ "$got" = "$exp" ] || echo "   expected: $exp"
         fail=1
     elif [ "$exp" = - ]; then
         echo "ok   $name"
@@ -959,7 +1040,7 @@ emulation RunFor \"1\"" \
 # armed. Then, one phase each:
 #   - A pressed: awake again. The module was left on: no stop command, one
 #     start command, and A is sent
-#   - idle again, and this time the RTC alarm interrupt (IRQ 41, raised by hand
+#   - idle again, and this time the RTC alarm interrupt (EXTI line 17, raised by hand
 #     with ALRF set: the RTC is not modelled) ends STOP mode: the handler
 #     (VectorE4) tells sleep_mode(), which goes on to the second-level sleep
 #     and stops the module
@@ -967,6 +1048,11 @@ emulation RunFor \"1\"" \
 idle_var=wireless_no_operation_time
 if "$NM" "$ELF" | awk '$3 == "al65_idle_since" {found = 1} END {exit !found}'; then idle_var=al65_idle_since; fi
 idle_10min="sysbus WriteDoubleWord \`sysbus GetSymbolAddress \"$idle_var\"\` 0xFFF00000"
+
+# the RTC alarm: its flag ALRF (models/rtc_crl.py), and the edge on EXTI line 17
+alarm_flag="sysbus WriteDoubleWord 0x40002804 0x10000"
+alarm_edge="sysbus.exti OnGPIO 17 true
+sysbus.exti OnGPIO 17 false"
 
 # Bluetooth, connected (issue #43). The idle limit is made to pass as above.
 # At half the CPU speed: it is mostly waiting. One phase each:
@@ -1049,12 +1135,285 @@ phase
 $idle_10min
 emulation RunFor \"0.5\"
 $(mark asleep)
-sysbus Tag <0x40002804, 0x40002807> \"RTC_CRL\" 0x0000002A
-sysbus.nvic OnGPIO 41 true
-sysbus.nvic OnGPIO 41 false
+$alarm_flag
+$alarm_edge
 emulation RunFor \"1\"
 $(mark asleep)" \
     "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $wake_up $(start_cmd 1) $nkro_a $nkro_none | $wake_up $module_stop" false true
+
+# ---- On the way into STOP mode (issue #61) ----
+#
+# The second-level sleep stops the module first, which takes 120 ms, and the
+# wake-up interrupts only see edges. What changed on the way there may not be
+# lost, at any point up to the WFI. "At the WFI" below: one instruction before
+# it (at_stop). At half the CPU speed: mostly waiting.
+#
+# The pins that are no key in the platform: the GPIO model does not pass its
+# inputs on, so EXTI gets them by hand.
+usb_cable() { echo "sysbus.gpioPortB OnGPIO 9 $1"; echo "sysbus.exti OnGPIO 9 $1"; }
+mode_switch() { # usb, bt or 24g
+    local c14=true c15=true
+    case $1 in bt) c15=false ;; 24g) c14=false ;; esac
+    echo "sysbus.gpioPortC OnGPIO 14 $c14"; echo "sysbus.exti OnGPIO 14 $c14"
+    echo "sysbus.gpioPortC OnGPIO 15 $c15"; echo "sysbus.exti OnGPIO 15 $c15"
+}
+m() { echo "self.Bus.Machine['sysbus.$1']"; } # in a hook
+pin_change() { echo "$(m gpioPort$1).OnGPIO($2, $3), $(m exti).OnGPIO($2, $3)"; } # for at_stop
+# A pressed, for at_stop. The button only acts at the next point where Renode
+# syncs its clocks, after the WFI: so what it drives (orA2, input 1) goes low at
+# once, by hand. The button follows, for its Release later, and changes nothing.
+press_a="$(m gpioPortA.keyA).IRQ.Endpoints[0].Receiver.OnGPIO(1, False), $(m gpioPortA.keyA).Press()"
+half_speed='cpu PerformanceInMips 36'
+start_24g="$wake_up $(start_cmd 4) $(start_cmd 4)"
+start_bt="$wake_up $(start_cmd 1) $(start_cmd 1)"
+pc_sleeps=$(module_says 55 03 02 04 AA)
+connected_24g="$(module_says 55 03 00 04 00)
+emulation RunFor \"0.3\""
+# Bluetooth connected and the battery level sent
+connected_bt="$(module_says 55 03 00 01 00)
+emulation RunFor \"1.3\""
+
+# 2.4G, the PC sleeps: second-level sleep. The key that wakes is not sent, the
+# module is stopped and started again. One phase each:
+#   - A pressed 50 ms after the PC slept, and held
+#   - A tapped while the module is being stopped: down at 30 ms, up at 80 ms
+#   - A pressed at the WFI: this one ends the STOP
+wakes="awake | awake | awake | 2 awake" run sleep-race-key "
+$half_speed
+emulation RunFor \"0.6\"
+$connected_24g
+phase
+$pc_sleeps
+emulation RunFor \"0.05\"
+sysbus.gpioPortA.keyA Press
+emulation RunFor \"0.4\"
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"0.5\"
+phase
+$connected_24g
+$pc_sleeps
+emulation RunFor \"0.03\"
+sysbus.gpioPortA.keyA Press
+emulation RunFor \"0.05\"
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"0.7\"
+phase
+$connected_24g
+$(at_stop 1 "$press_a")
+$pc_sleeps
+emulation RunFor \"0.4\"
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"0.5\"" \
+    "$start_24g | $wake_up $module_stop $start_24g | $wake_up $module_stop $start_24g | $wake_up $module_stop $start_24g" true false
+
+# Bluetooth, connected and idle: first-level sleep. The key is sent, its press
+# and its release, after the wake-up bytes and one start command. One phase
+# each:
+#   - A pressed 2 ms before the 10 minutes are over (not a key yet for QMK,
+#     which debounces for 6 ms), held for half a second. 1.3 s after the
+#     connection, the last activity: that is moved back to 2 ms before the end
+#   - A pressed at the WFI
+idle_at=$(sym_addr al65_idle_since)
+idle_out_in_2ms="python \"b = self.Machine.SystemBus; b.WriteDoubleWord(${idle_at:-0}, (b.ReadDoubleWord(${idle_at:-0}) - (600000 - 1300 - 2)) & 0xFFFFFFFF)\""
+wakes="awake | awake | 2 awake" run sleep-race-first "
+$half_speed
+emulation RunFor \"0.6\"
+$connected_bt
+phase
+$idle_out_in_2ms
+sysbus.gpioPortA.keyA Press
+emulation RunFor \"0.5\"
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"0.3\"
+phase
+$(at_stop 1 "$press_a")
+$idle_10min
+emulation RunFor \"0.5\"
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"0.3\"" \
+    "$start_bt 55 02 09 4c | $wake_up $(start_cmd 1) $nkro_a $nkro_none | $wake_up $(start_cmd 1) $nkro_a $nkro_none" false true
+
+# Bluetooth, 0 %, no USB power: second-level sleep. The USB cable has to keep
+# the keyboard awake. One phase each:
+#   - boot: asleep
+#   - A pressed and held for a second: it wakes and, the battery still empty,
+#     sleeps again, once, not over and over
+#   - A released, and pressed again: it wakes, and as the battery is still empty it goes back to sleep: the
+#     module, sent the wake-up bytes for a start, is stopped again. The cable
+#     is plugged in 110 ms after the press, meanwhile
+#   - the cable is pulled out: asleep, and plugged in at the WFI
+wakes="asleep | 2 asleep | 2 awake | 9 awake" run sleep-race-usb "
+$half_speed
+$empty_battery
+emulation RunFor \"0.8\"
+phase
+sysbus.gpioPortA.keyA Press
+emulation RunFor \"1\"
+phase
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"0.1\"
+sysbus.gpioPortA.keyA Press
+emulation RunFor \"0.03\"
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"0.08\"
+$(usb_cable true)
+emulation RunFor \"1\"
+phase
+$(at_stop 1 "$(pin_change B 9 True)")
+$(usb_cable false)
+emulation RunFor \"1.5\"" \
+    "$wake_up $module_stop | $wake_up $wake_up $module_stop | $wake_up $wake_up $module_stop $start_bt | $wake_up $module_stop $start_bt" false true
+
+# The mode switch moves on the way to sleep: the new mode starts without
+# waiting for a key. One phase each:
+#   - 2.4G, 50 ms after the PC slept (second-level sleep): to Bluetooth
+#   - Bluetooth, idle (first-level sleep), at the WFI: to 2.4G
+#   - 2.4G, idle, 5 ms before the first-level sleep (the switch counts after
+#     20 ms): to Bluetooth
+wakes="awake | awake | 14+15 awake | awake" run sleep-race-switch "
+$half_speed
+emulation RunFor \"0.6\"
+$connected_24g
+phase
+$pc_sleeps
+emulation RunFor \"0.05\"
+$(mode_switch bt)
+emulation RunFor \"0.8\"
+phase
+$connected_bt
+$(at_stop 1 "$(pin_change C 14 False), $(pin_change C 15 True)")
+$idle_10min
+emulation RunFor \"0.6\"
+phase
+$connected_24g
+$(mode_switch bt)
+emulation RunFor \"0.005\"
+$idle_10min
+emulation RunFor \"0.6\"" \
+    "$start_24g | $wake_up $module_stop $start_bt | 55 02 09 4c $start_24g | $start_bt" true false
+
+# Bluetooth, first-level sleep, and the RTC alarm (raised by hand, as in
+# bt-idle-sleep) that moves it on to the second level. One phase each:
+#   - A pressed 50 ms after the alarm, while the module is being stopped: not
+#     sent, the module starts again
+#   - A pressed together with the alarm, at the WFI: this is a key in the
+#     first-level sleep, and it is sent ("flagged": the alarm is due)
+alarm="$alarm_flag
+$alarm_edge"
+wakes="asleep | 17 awake | 2+17 flagged awake" run sleep-race-alarm "
+$half_speed
+emulation RunFor \"0.6\"
+$connected_bt
+$idle_10min
+emulation RunFor \"0.1\"
+phase
+$alarm
+emulation RunFor \"0.05\"
+sysbus.gpioPortA.keyA Press
+emulation RunFor \"0.2\"
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"0.6\"
+phase
+$connected_bt
+$(at_stop 1 "$press_a, self.Bus.WriteDoubleWord(0x40002804, 0x10000), $(m exti).OnGPIO(17, True), $(m exti).OnGPIO(17, False)")
+$idle_10min
+emulation RunFor \"0.3\"
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"0.3\"" \
+    "$start_bt 55 02 09 4c | $wake_up $module_stop $start_bt | 55 02 09 4c $wake_up $(start_cmd 1) $nkro_a $nkro_none" false true
+
+# The RTC alarm flag, set 26 minutes after the counter was last reset, as in a
+# keyboard that is used for that long, or that is in the second-level sleep
+# (see al65_rtc_alarm_clear_flag()): cleared before each STOP. One phase each:
+#   - Bluetooth, the flag set while awake, then idle: asleep
+#   - the alarm: asleep, second level
+#   - the flag set in STOP mode, and a glitch on the USB pin: asleep
+wakes="awake | asleep | 17 asleep | 9 asleep" run sleep-alarm-flag "
+$half_speed
+emulation RunFor \"0.6\"
+$connected_bt
+phase
+$alarm_flag
+$idle_10min
+emulation RunFor \"0.1\"
+phase
+$alarm
+emulation RunFor \"0.3\"
+phase
+$alarm_flag
+$(usb_cable true)
+$(usb_cable false)
+emulation RunFor \"0.2\"" \
+    "$start_bt 55 02 09 4c | | $wake_up $module_stop |" false true
+
+# 2.4G, the PC sleeps while A is held down: the keyboard sleeps, a key that was
+# down all along is no reason to wake (and to sleep and wake again for as long
+# as it is held). One phase each:
+#   - A pressed and sent, the PC sleeps: asleep
+#   - A released: asleep
+#   - A pressed: awake. The PC sleeps again with A still down: asleep
+#   - Fn pressed, on another row: awake
+wakes="awake | asleep | 2 asleep | 2 asleep | 4 awake" run sleep-held-key "
+$half_speed
+emulation RunFor \"0.6\"
+$connected_24g
+phase
+sysbus.gpioPortA.keyA Press
+emulation RunFor \"0.1\"
+$pc_sleeps
+emulation RunFor \"0.5\"
+phase
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"0.3\"
+phase
+sysbus.gpioPortA.keyA Press
+emulation RunFor \"0.6\"
+$connected_24g
+$pc_sleeps
+emulation RunFor \"0.4\"
+phase
+sysbus.gpioPortA.keyFn Press
+emulation RunFor \"0.6\"" \
+    "$start_24g | $nkro_a $wake_up $module_stop | | $start_24g $wake_up $module_stop | $start_24g" true false
+
+# 2.4G, asleep: the WFI ends although no key, no USB cable and no switch
+# changed. An interrupt that comes just as the WFI is executed does that on the
+# real MCU too, and the system tick can (every 10 us up to there). Renode takes
+# one raised before the WFI ahead of it, so the tick is raised behind it, where
+# a real MCU in STOP mode has none any more. One phase each:
+#   - the PC sleeps: asleep, and the firmware has stopped the tick for the WFI
+#     (looked at before run.sh stops it, see stopped_tick)
+#   - the tick: asleep
+#   - a glitch on the USB pin: asleep
+#   - A pressed: awake
+#   - the MCU never stops (the WFI made a NOP): it is not tried for ever, the
+#     keyboard gives up and stays awake
+wakes="awake | asleep | none asleep | 9 asleep | 2 awake | none busy awake" run sleep-stray "
+$half_speed
+emulation RunFor \"0.6\"
+$connected_24g
+phase
+$(at_stop 1 "self.Bus.ReadDoubleWord(0xE000E010) & 1 and self.Log(LogLevel.Error, 'TICKING')")
+$pc_sleeps
+emulation RunFor \"0.4\"
+phase
+sysbus WriteDoubleWord 0xE000ED04 0x04000000
+emulation RunFor \"0.4\"
+phase
+$(usb_cable true)
+$(usb_cable false)
+emulation RunFor \"0.3\"
+phase
+sysbus.gpioPortA.keyA Press
+emulation RunFor \"0.1\"
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"0.6\"
+phase
+$connected_24g
+sysbus WriteWord 0x${stop_at:-0} 0xBF00
+$pc_sleeps
+emulation RunFor \"0.7\"" \
+    "$start_24g | $wake_up $module_stop | | | $start_24g | $wake_up $module_stop $start_24g" true false
 
 check_names
 exit $fail

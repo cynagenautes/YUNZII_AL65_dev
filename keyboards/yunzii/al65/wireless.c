@@ -93,7 +93,7 @@ void eeconfig_init_kb_datablock(void) {
 
 /* ---- Mode switch ---- */
 
-static uint8_t read_switch(void) {
+uint8_t al65_switch_position(void) {
     if (!gpio_read_pin(BT_MODE_PIN)) return AL65_MODE_BT;
     if (!gpio_read_pin(PRF_MODE_PIN)) return AL65_MODE_24G;
     return AL65_MODE_USB;
@@ -143,7 +143,7 @@ static void enter_mode(uint8_t m) {
 static void switch_task(void) {
     static uint8_t  pending = AL65_MODE_NONE;
     static uint32_t pending_since;
-    uint8_t         now = read_switch();
+    uint8_t         now = al65_switch_position();
     if (now != pending) {
         pending       = now;
         pending_since = timer_read32();

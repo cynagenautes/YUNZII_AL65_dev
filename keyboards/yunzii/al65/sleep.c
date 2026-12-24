@@ -16,7 +16,9 @@
  *     dongle says the PC sleeps, and at 0 % battery without USB power. A key
  *     wakes it and the module starts again on the switch's mode.
  *   - both are woken by a key (rows on EXTI; a bounce sleeps again), the USB
- *     cable and the mode switch.
+ *     cable and the mode switch. EXTI only sees edges and what happens once it
+ *     is set up, and stopping the module takes 120 ms before that: so what
+ *     counts is what changed since the decision to sleep (issue #61).
  *   - USB: while the PC sleeps (USB suspend), the LEDs are off and a key
  *     wakes the PC (USB remote wakeup). Once the bus is back, the mouse
  *     moves one step and back (Keychron's way, see show_pc_input()).
@@ -39,6 +41,8 @@
 #define USB_REINIT_MS 100        // after the first-level sleep
 #define USB_SUSPEND_SETTLE_MS 500 // USB suspended this long: the PC sleeps
 #define DEBOUNCE_MS 3
+#define MATRIX_SETTLE_MS 20  // after a wake-up: QMK has debounced the key held
+#define STOP_REFUSED_MAX 100 // WFIs in a row that no wake-up line ended
 #define USB_STATUS_REMOTE_WAKEUP 2U // GET_STATUS: the host allows remote wakeup (as chibios.c)
 #define USB_WAKE_INPUT_MS 200       // after the remote wakeup: the input that keeps the PC awake
 
@@ -55,25 +59,86 @@ static const pin_t rows[] = MATRIX_ROW_PINS;
 static const pin_t cols[] = MATRIX_COL_PINS;
 static const pin_t other_wake_pins[] = {PLUG_IN_PIN, BT_MODE_PIN, PRF_MODE_PIN};
 
-uint32_t             al65_idle_since;
-static volatile bool key_edge;
-static bool          usb_reinit_pending;
-static uint32_t      usb_reinit_at;
+uint32_t        al65_idle_since;
+static bool     usb_reinit_pending;
+static uint32_t usb_reinit_at;
 
-static void key_edge_cb(void *arg) {
-    (void)arg;
-    key_edge = true;
+/* What the keyboard went by when it decided to sleep. Anything else, on the
+ * way to STOP mode or in it, is new and wakes it. */
+static struct {
+    uint8_t mode; // enum al65_mode: the switch
+    bool    usb_power;
+    uint8_t rows; // with a key down, a bit each
+} known;
+static uint32_t woken_at;
+
+/* Test build only (util/al65/TESTING.md): the way to the first STOP of a sleep
+ * takes AL65_SLEEP_HOLD_MS longer in go_to_sleep(), and as long again with
+ * interrupts off right before the WFI, to be hit by hand. */
+#ifdef AL65_SLEEP_HOLD_MS
+#    define HOLD_BEFORE_WFI()                                                  \
+        do {                                                                   \
+            if ((RCC->CFGR & RCC_CFGR_SWS) == RCC_CFGR_SWS_PLL) {              \
+                chSysPolledDelayX((STM32_SYSCLK / 1000) * AL65_SLEEP_HOLD_MS); \
+            }                                                                  \
+        } while (0)
+#else
+#    define AL65_SLEEP_HOLD_MS 0
+#    define HOLD_BEFORE_WFI()
+#endif
+
+/* Before a sleep. known.usb_power is al65_sleep_task()'s, read before it
+ * decided. Of the keys, those QMK has seen: one still in its debounce is new.
+ * Right after a wake-up (0 % battery sleeps again at once) QMK has seen none
+ * yet: then the key that woke the keyboard stays known, or it would wake it
+ * over and over for as long as it is held. */
+static void remember_state(void) {
+    known.mode = al65_mode() == AL65_MODE_NONE ? al65_switch_position() : al65_mode();
+    if (timer_elapsed32(woken_at) >= MATRIX_SETTLE_MS) known.rows = 0;
+    for (uint8_t row = 0; row < MATRIX_ROWS; row++) {
+        if (matrix_get_row(row)) known.rows |= 1 << row;
+    }
+}
+
+static bool usb_or_switch_changed(void) {
+    return gpio_read_pin(PLUG_IN_PIN) != known.usb_power || al65_switch_position() != known.mode;
 }
 
 /* Every column low, the rows pulled up: any key pulls its row down. */
-static void arm_wake_sources(void) {
+static void select_all_columns(void) {
     for (uint8_t i = 0; i < ARRAY_SIZE(cols); i++) {
         gpio_set_pin_output(cols[i]);
         gpio_write_pin_low(cols[i]);
     }
     for (uint8_t i = 0; i < ARRAY_SIZE(rows); i++) {
         gpio_set_pin_input_high(rows[i]);
-        palSetLineCallback(rows[i], key_edge_cb, NULL);
+    }
+}
+
+static uint8_t rows_low(void) {
+    uint8_t low = 0;
+    for (uint8_t i = 0; i < ARRAY_SIZE(rows); i++) {
+        if (!gpio_read_pin(rows[i])) low |= 1 << i;
+    }
+    return low;
+}
+
+/* A row went low and still is once it settled: a key. A bounce is none, and
+ * a key let go is one less that is known. */
+static bool key_pressed(void) {
+    if (rows_low() == known.rows) return false;
+    wait_ms(DEBOUNCE_MS);
+    uint8_t low = 0;
+    for (uint8_t n = 0; n < 10; n++) {
+        low |= rows_low();
+    }
+    bool pressed = low & ~known.rows;
+    known.rows   = low;
+    return pressed;
+}
+
+static void arm_wake_sources(void) {
+    for (uint8_t i = 0; i < ARRAY_SIZE(rows); i++) {
         palEnableLineEvent(rows[i], PAL_EVENT_MODE_BOTH_EDGES);
     }
     for (uint8_t i = 0; i < ARRAY_SIZE(other_wake_pins); i++) {
@@ -91,44 +156,83 @@ static void disarm_wake_sources(void) {
     }
 }
 
-static void stop_mode(void) {
+/* One WFI in STOP mode. False if none of the wake-up lines ended it.
+ *
+ * Interrupts are off (PRIMASK) from the last look at the pins to the WFI: an
+ * edge in between stays pending, and a pending interrupt ends the WFI, or
+ * lets it fall through, whatever PRIMASK says. ChibiOS' locks use BASEPRI,
+ * and what that masks does not. The handlers run once interrupts are back on.
+ *
+ * The system tick comes every 10 us and would do the same: it is stopped, as
+ * STOP mode would. */
+static bool stop_mode(void) {
+    bool wake_line = true;
+
     /* The vendor's power settings for STOP: LDO low power, and bits 10, 11
      * and 18-19 that the STM32F103 reserves; on the GD32F303 they set the
      * low-driver mode and the LDO voltage for deep sleep (issue #14). */
     PWR->CR |= PWR_CR_LPDS | (1 << 10) | (1 << 11) | (3 << 18);
     PWR->CR |= PWR_CR_CWUF | PWR_CR_CSBF;
-    SCB->SCR |= SCB_SCR_SLEEPDEEP_Msk;
-    __WFI();
-    SCB->SCR &= ~SCB_SCR_SLEEPDEEP_Msk;
-}
 
-static bool any_row_low(void) {
-    for (uint8_t n = 0; n < 10; n++) {
-        for (uint8_t i = 0; i < ARRAY_SIZE(rows); i++) {
-            if (!gpio_read_pin(rows[i])) return true;
-        }
+    __disable_irq();
+    SysTick->CTRL &= ~SysTick_CTRL_ENABLE_Msk;
+    SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;
+    if (rows_low() == known.rows && !usb_or_switch_changed() && !al65_rtc_alarm_fired) {
+        SCB->SCR |= SCB_SCR_SLEEPDEEP_Msk;
+        HOLD_BEFORE_WFI();
+        __DSB();
+        __WFI();
+        SCB->SCR &= ~SCB_SCR_SLEEPDEEP_Msk;
+        wake_line = EXTI->PR & EXTI->IMR;
     }
-    return false;
+    SysTick->CTRL |= SysTick_CTRL_ENABLE_Msk;
+    __enable_irq();
+    __ISB();
+    return wake_line;
 }
 
-/* STOP until something wakes the keyboard. A key edge with no key down
- * once settled (a bounce) goes back to sleep. */
-static void sleep_until_woken(void) {
-    key_edge = false;
+/* STOP until something the keyboard is woken by happened, before the STOP or
+ * in it: true for a key, the USB cable or the switch, false for the RTC alarm.
+ *
+ * Anything else goes back to sleep: a bounce, or an interrupt that came as
+ * the WFI was executed. Those are few. Should the MCU refuse to stop (an
+ * interrupt nobody serves), the keyboard stays awake: no busy loop. */
+static bool sleep_until_woken(bool with_alarm) {
+    uint8_t refused = 0;
+    bool    by_user = true;
+
     arm_wake_sources();
-    for (;;) {
-        stop_mode();
-        if (!key_edge) break; // USB, the switch, the RTC alarm
-        wait_ms(DEBOUNCE_MS);
-        if (any_row_low()) break;
-        key_edge = false;
+    while (!usb_or_switch_changed() && !key_pressed() && refused < STOP_REFUSED_MAX) {
+        if (al65_rtc_alarm_fired) {
+            by_user = false;
+            break;
+        }
+        if (!with_alarm) al65_rtc_alarm_clear_flag();
+        refused = stop_mode() ? 0 : refused + 1;
     }
     disarm_wake_sources();
+    return by_user;
 }
 
-static void go_to_sleep(void) {
+/* Returns as sleep_until_woken(). The module is let finish even when a key was
+ * pressed meanwhile: it gets the same commands as after a sleep, only sooner. */
+static bool go_to_sleep(bool with_alarm) {
+    bool woken = false;
+
     al65_lighting_sleep(true);
-    module_flush();
+    select_all_columns();
+#if AL65_SLEEP_HOLD_MS
+    uint32_t from = timer_read32();
+    while (!woken && timer_elapsed32(from) < AL65_SLEEP_HOLD_MS) {
+        module_flushed(); // the module gets its stop command on time
+        woken = key_pressed();
+        wait_ms(1);
+    }
+#endif
+    while (!module_flushed()) {
+        if (!woken) woken = key_pressed();
+        wait_ms(1);
+    }
     usb_disconnect();
     gpio_write_pin_low(USB_PULLUP_PIN);
     gpio_set_pin_input(USB_DM_PIN);
@@ -136,29 +240,40 @@ static void go_to_sleep(void) {
     palSetLineMode(OSC_IN_PIN, PAL_MODE_INPUT_ANALOG);
     palSetLineMode(OSC_OUT_PIN, PAL_MODE_INPUT_ANALOG);
     adcStop(&ADCD1);
-    sleep_until_woken();
-    stm32_clock_init(); // STOP leaves the MCU on the internal 8 MHz
-    matrix_init();      // the columns back to how QMK scans them
+    if (!woken) woken = sleep_until_woken(with_alarm);
+    /* STOP leaves the MCU on the internal 8 MHz. If it never stopped, the
+     * clock is as it was, and the stop command may still be on its way out of
+     * the UART (issue #62): leave it alone. */
+    if ((RCC->CFGR & RCC_CFGR_SWS) != RCC_CFGR_SWS_PLL) stm32_clock_init();
+    matrix_init(); // the columns back to how QMK scans them
     adcStart(&ADCD1, NULL);
     al65_lighting_sleep(false);
-    al65_idle_since = timer_read32();
+    al65_idle_since = woken_at = timer_read32();
+    return woken;
 }
 
-static void second_level_sleep(void) {
+static void stop_module_and_sleep(void) {
+    al65_rtc_alarm_fired = false;
     module_stop();
-    go_to_sleep();
+    go_to_sleep(false);
     init_usb_driver(&USB_DRIVER);
     gpio_write_pin_high(USB_PULLUP_PIN);
     al65_wireless_restart();
+    woken_at = timer_read32(); // again: init_usb_driver() waits, and QMK has not scanned the keys yet
+}
+
+static void second_level_sleep(void) {
+    remember_state();
+    stop_module_and_sleep();
 }
 
 static void first_level_sleep(void) {
+    remember_state();
     al65_rtc_alarm_arm();
-    go_to_sleep();
+    bool by_user = go_to_sleep(true);
     al65_rtc_alarm_disarm();
-    if (al65_rtc_alarm_fired) {
-        al65_rtc_alarm_fired = false;
-        second_level_sleep();
+    if (!by_user) { // the RTC alarm
+        stop_module_and_sleep();
         return;
     }
     gpio_write_pin_high(USB_PULLUP_PIN);
@@ -258,6 +373,7 @@ void al65_sleep_task(void) {
     }
     was_connected = connected;
 
+    known.usb_power = gpio_read_pin(PLUG_IN_PIN); // before al65_battery_empty() looks
     if (al65_battery_empty()) {
         second_level_sleep();
         return;
