@@ -282,15 +282,17 @@ at_stop() {
 #     the keyboard did not sleep, which is not the same as being woken
 #   - "flagged" with a STOP begun while the RTC alarm flag was set: Renode does
 #     not mind, the MCU's manual says that it does not stop then
+#   - "ticking": the system tick was on right before the WFI (sleep-stray asks)
 #   - "busy" with more than 20 STOPs in it, "slow" awake on the 8 MHz clock
 wake_phases() { # $1 log
-    { tr -d '\r' < "$1" | grep -o 'STOP [01] [01]\|RUN [0-9]*\|EXTI [0-9]*\|PHASE [0-9]*' || true; } | awk '
+    { tr -d '\r' < "$1" | grep -o 'STOP [01] [01]\|RUN [0-9]*\|EXTI [0-9]*\|PHASE [0-9]*\|TICKING' || true; } | awk '
         function lines(    i, t) {
             for (i = 0; i < 18; i++) if (int(mask / 2 ^ i) % 2) t = t (t == "" ? "" : "+") i
             return t == "" ? "none" : t
         }
         function add(m,    i) { for (i = 0; i < 18; i++) if (int(m / 2 ^ i) % 2 && !(int(mask / 2 ^ i) % 2)) mask += 2 ^ i }
-        $1 == "STOP" { asleep = 1; mask = 0; stops++; if ($3) flagged = "flagged " }
+        $1 == "STOP" { asleep = 1; mask = 0; stops++; if ($3 && flagged !~ /flagged/) flagged = flagged "flagged " }
+        $1 == "TICKING" { flagged = flagged "ticking " }
         $1 == "EXTI" && asleep { add($2) }
         $1 == "RUN" { add($2); w = lines(); if (w != last) out = out w " "; last = w; asleep = 0 }
         $1 == "PHASE" {
@@ -1379,7 +1381,8 @@ emulation RunFor \"0.6\"" \
 # real MCU too, and the system tick can (every 10 us up to there). Renode takes
 # one raised before the WFI ahead of it, so the tick is raised behind it, where
 # a real MCU in STOP mode has none any more. One phase each:
-#   - the PC sleeps: asleep
+#   - the PC sleeps: asleep, and the firmware has stopped the tick for the WFI
+#     (looked at before run.sh stops it, see stopped_tick)
 #   - the tick: asleep
 #   - a glitch on the USB pin: asleep
 #   - A pressed: awake
@@ -1390,6 +1393,7 @@ $half_speed
 emulation RunFor \"0.6\"
 $connected_24g
 phase
+$(at_stop 1 "self.Bus.ReadDoubleWord(0xE000E010) & 1 and self.Log(LogLevel.Error, 'TICKING')")
 $pc_sleeps
 emulation RunFor \"0.4\"
 phase

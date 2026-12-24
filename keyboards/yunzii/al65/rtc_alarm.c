@@ -100,8 +100,10 @@ bool al65_rtc_alarm_init(void) {
  * after the last reset of the counter, with no interrupt to clear it. Deep-sleep
  * (STOP) is not entered while it is set: "all EXTI line pending status and
  * related peripheral flags must be reset", or the program "will skip the entry
- * process" (GD32F30x User Manual, 3.3.4; RM0008 names the RTC alarm flag). */
+ * process" (GD32F30x User Manual, 3.3.4; RM0008 names the RTC alarm flag). An
+ * RTC without a clock (no LSI) never sets it: nothing to wait for then. */
 void al65_rtc_alarm_clear_flag(void) {
+    if (!(RTC->CRL & RTC_CRL_ALRF)) return;
     wait_rtc_off();
     RTC->CRL = RTC_CRL_RSF | RTC_CRL_OWF | RTC_CRL_SECF; // a 1 leaves a flag as it is
 }

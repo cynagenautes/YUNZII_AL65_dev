@@ -85,7 +85,8 @@ USB. `run.sh` adds what the firmware needs to reach its main loop:
   simulator's memory (not the ELF) to test `EXC_RETURN` instead
 - STOP mode stops the system tick (SysTick), as the hardware does: a tick
   just after the WFI could still end Renode's STOP, in some builds and not in
-  others. (The firmware stops it as well, `sleep-stray`)
+  others. (The firmware stops it as well: `sleep-stray` looks before `run.sh`
+  does)
 - behind the WFI of STOP mode the system clock is the internal 8 MHz: a
   scenario that ends awake on it says "slow" and fails
 - key A (matrix [2,1]) wired so it can be pressed from the script, its row
@@ -235,7 +236,8 @@ name, for each phase, what ended its STOPs and how it was left (`wakes="..."`,
 - `flagged`: a STOP was begun with the RTC alarm flag set. Renode does not mind;
   the MCU's manual says that it does not stop then
 
-The scenarios:
+The scenarios (when an early phase fails, the later ones start from a keyboard
+in the wrong state: their result then says nothing about their own case):
 
 - `sleep-race-key`: 2.4G, the PC sleeps; A is pressed, or pressed and released,
   while the module is being stopped, or one instruction before the `WFI`
@@ -292,8 +294,9 @@ do not publish such a build.
 
 ## The way into STOP mode, on the keyboard (issue #61)
 
-From the LEDs going dark to the `WFI` it takes 130 ms or less, and the last bit
-before the `WFI` takes microseconds: not to be hit by hand. A test build holds
+From the LEDs going dark to the `WFI` it takes 130 ms (up to 480 ms right after
+the module was started), and the last bit before the `WFI` takes microseconds:
+not to be hit by hand. A test build holds
 the keyboard there, for twice `AL65_SLEEP_HOLD_MS`: first with interrupts on,
 the keys watched as while the module is being stopped, then with interrupts
 off, one instruction before the `WFI`. Only before the first STOP of a sleep:

@@ -224,6 +224,7 @@ static bool go_to_sleep(bool with_alarm) {
 #if AL65_SLEEP_HOLD_MS
     uint32_t from = timer_read32();
     while (!woken && timer_elapsed32(from) < AL65_SLEEP_HOLD_MS) {
+        module_flushed(); // the module gets its stop command on time
         woken = key_pressed();
         wait_ms(1);
     }
