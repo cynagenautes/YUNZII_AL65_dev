@@ -41,7 +41,7 @@
 #define USB_REINIT_MS 100        // after the first-level sleep
 #define USB_SUSPEND_SETTLE_MS 500 // USB suspended this long: the PC sleeps
 #define DEBOUNCE_MS 3
-#define MATRIX_SETTLE_MS 20 // after a wake-up: QMK has debounced the key held
+#define MATRIX_SETTLE_MS 20  // after a wake-up: QMK has debounced the key held
 #define STOP_REFUSED_MAX 100 // WFIs in a row that no wake-up line ended
 #define USB_STATUS_REMOTE_WAKEUP 2U // GET_STATUS: the host allows remote wakeup (as chibios.c)
 #define USB_WAKE_INPUT_MS 200       // after the remote wakeup: the input that keeps the PC awake
@@ -66,9 +66,9 @@ static uint32_t usb_reinit_at;
 /* What the keyboard went by when it decided to sleep. Anything else, on the
  * way to STOP mode or in it, is new and wakes it. */
 static struct {
-    uint8_t mode;      // enum al65_mode: the switch
+    uint8_t mode; // enum al65_mode: the switch
     bool    usb_power;
-    uint8_t rows;      // with a key down, a bit each
+    uint8_t rows; // with a key down, a bit each
 } known;
 static uint32_t woken_at;
 
@@ -76,11 +76,11 @@ static uint32_t woken_at;
  * takes AL65_SLEEP_HOLD_MS longer in go_to_sleep(), and as long again with
  * interrupts off right before the WFI, to be hit by hand. */
 #ifdef AL65_SLEEP_HOLD_MS
-#    define HOLD_BEFORE_WFI()                                            \
-        do {                                                             \
-            if ((RCC->CFGR & RCC_CFGR_SWS) == RCC_CFGR_SWS_PLL) {        \
+#    define HOLD_BEFORE_WFI()                                                  \
+        do {                                                                   \
+            if ((RCC->CFGR & RCC_CFGR_SWS) == RCC_CFGR_SWS_PLL) {              \
                 chSysPolledDelayX((STM32_SYSCLK / 1000) * AL65_SLEEP_HOLD_MS); \
-            }                                                            \
+            }                                                                  \
         } while (0)
 #else
 #    define AL65_SLEEP_HOLD_MS 0
@@ -222,8 +222,10 @@ static bool go_to_sleep(bool with_alarm) {
     al65_lighting_sleep(true);
     select_all_columns();
 #if AL65_SLEEP_HOLD_MS
-    for (uint32_t from = timer_read32(); !woken && timer_elapsed32(from) < AL65_SLEEP_HOLD_MS; wait_ms(1)) {
+    uint32_t from = timer_read32();
+    while (!woken && timer_elapsed32(from) < AL65_SLEEP_HOLD_MS) {
         woken = key_pressed();
+        wait_ms(1);
     }
 #endif
     while (!module_flushed()) {
