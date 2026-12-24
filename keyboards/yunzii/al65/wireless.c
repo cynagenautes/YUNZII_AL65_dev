@@ -16,9 +16,9 @@
  *   - the key of the host (Q blue, W yellow, E red, R green for 2.4 GHz)
  *     blinks while connecting (slowly) or pairing (fast), and stays lit
  *     for 3 s once connected
- *   - while connected, five wake-up bytes every 8 s keep the module awake,
- *     for as long as the keyboard would stay awake (10 minutes since the
- *     last key)
+ *   - while connected, five wake-up bytes 8 s after the last key and every
+ *     8 s from then on keep the module awake, for as long as the keyboard is
+ *     (sleep.c)
  *
  * The battery level on Bluetooth is battery_monitor.c's, the sleep modes
  * and their time-outs sleep.c's.
@@ -36,7 +36,6 @@
 #define LONG_PRESS_MS 3000
 #define CONNECTED_LED_MS 3000
 #define KEEPALIVE_MS 8000
-#define KEEPALIVES (AL65_IDLE_SLEEP_MS / KEEPALIVE_MS + 1) // until the first-level sleep
 
 static uint8_t         mode = AL65_MODE_NONE;
 static enum link_state link;
@@ -160,29 +159,28 @@ void al65_wireless_restart(void) {
 /* ---- Link ---- */
 
 static uint32_t keepalive_timer;
-static uint8_t  keepalives;
 
 void module_connection_changed(bool connected) {
     if (connected) {
         set_link(LINK_CONNECTED);
         keepalive_timer = timer_read32();
-        keepalives      = 0;
     } else if (link == LINK_CONNECTED) {
         set_link(LINK_CONNECTING); // the module tries to get it back
     }
 }
 
+/* No limit on how many: they end when the main loop stops for the first-level
+ * sleep. Only in a wireless mode: a module that reports its connection after
+ * it was stopped leaves the link up in USB mode (issue #46). */
 static void keepalive_task(void) {
     static uint32_t last_activity;
-    if (link != LINK_CONNECTED) return;
+    if (link != LINK_CONNECTED || (mode != AL65_MODE_BT && mode != AL65_MODE_24G)) return;
     if (last_input_activity_time() != last_activity) {
         last_activity   = last_input_activity_time();
-        keepalives      = 0;
         keepalive_timer = timer_read32();
     }
-    if (keepalives < KEEPALIVES && timer_elapsed32(keepalive_timer) >= KEEPALIVE_MS) {
+    if (timer_elapsed32(keepalive_timer) >= KEEPALIVE_MS) {
         keepalive_timer = timer_read32();
-        keepalives++;
         module_keepalive();
     }
 }
