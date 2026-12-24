@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Boot the AL65 firmware ELF in Renode (STM32F103 platform) and check what it
-# sends to the wireless module on USART1 in three scenarios:
+# sends to the wireless module on USART1, and what its LEDs show:
 #
 #   bt    BT switch position: module wake-up and "BT1" start command; the
 #         module then reports "connected", the firmware sends the battery
@@ -30,6 +30,18 @@
 #         the LED chain has key and underglow LEDs lit by the default
 #         effects, its last five LEDs copy underglow LEDs 27, 26, 25, 24, 24
 #         (the vendor's mapping), and the LED power (A7) is on
+#   leds-timing  the port only: the underglow shows at its effect's own
+#         pace (20 ms steps, not the 16 / 32 ms of the vendor firmware), and
+#         no frame carries half-drawn keys (at half the CPU speed, with the
+#         underglow moved against the key drawing through every phase)
+#   leds-idle  the port only: no frame while nothing changes, and none
+#         with the LED power on while all is dark; a frame per key frame
+#         when only the keys change; AL_WHTE and AL_BATT held for 12 ms show
+#         and go again, on animated, still and dark LEDs
+#   leds-cost  the port only: the instructions the LEDs take, animated and
+#         still, and the longest frame, stay under their limits
+#   24g-sleep and bt-idle-sleep also check the LEDs: dark and their power (A7)
+#         off at every STOP, lit once awake (#53)
 #
 # The expected output is what the vendor firmware (keyboards/smart_kb16) does.
 # The port to current QMK (keyboards/yunzii/al65, issue #13) is checked
@@ -185,20 +197,55 @@ report_hook() { # $1 tag, $2 symbol, $3 first byte logged, $4 bytes logged
 report_hooks="$(report_hook kbd host_keyboard_send 0 8; report_hook nkro host_nkro_send 1 17)"
 
 # The LED frame (port only): on each ws2812_flush, A7 (GPIOA_ODR bit 7, LED
-# power) and the colour array, logged as "FRAME <A7> <hex>".
+# power), the instructions executed so far (the time) and the colour array
+# (green, red, blue per LED), logged as "FRAME <A7> <instructions> <hex>".
+# And each frame RGB Matrix or rgblight finishes (keys_flush, underglow_flush:
+# the colours drawn in keys_drawing, underglow_drawing: red, green, blue), as
+# "KEYS <instructions> <hex>" and "UNDER <instructions> <hex>". Builds from
+# before issue #39 drew straight into keys and underglow.
 frame_hook() {
-    local flush leds size
+    local flush leds size part
     flush=$("$NM" "$ELF" | awk '$3 == "ws2812_flush" {print $1}')
     read -r leds size < <("$NM" -S "$ELF" | awk '$4 == "ws2812_leds" {print $1, $2}')
     [ -n "$flush" ] && [ -n "$leds" ] || return 0
-    echo "cpu AddHook 0x$flush \"self.Log(LogLevel.Error, 'FRAME %d ' % ((self.Bus.ReadDoubleWord(0x4001080C) >> 7) & 1) + ''.join('%02x' % self.Bus.ReadByte(0x$leds + i) for i in range(0x$size)))\""
+    echo "cpu AddHook 0x$flush \"self.Log(LogLevel.Error, 'FRAME %d %d ' % ((self.Bus.ReadDoubleWord(0x4001080C) >> 7) & 1, self.ExecutedInstructions) + ''.join('%02x' % self.Bus.ReadByte(0x$leds + i) for i in range(0x$size)))\""
+    for part in KEYS:keys UNDER:underglow; do
+        local tag=${part%%:*} name=${part##*:} at buf buf_size
+        at=$("$NM" "$ELF" | awk -v s="${name}_flush" '$3 == s {print $1}')
+        read -r buf buf_size < <("$NM" -S "$ELF" | awk -v s="${name}_drawing" '$4 == s {print $1, $2}')
+        [ -n "$buf" ] || read -r buf buf_size < <("$NM" -S "$ELF" | awk -v s="$name" '$4 == s {print $1, $2}')
+        [ -n "$at" ] && [ -n "$buf" ] || continue
+        echo "cpu AddHook 0x$at \"self.Log(LogLevel.Error, '$tag %d ' % self.ExecutedInstructions + ''.join('%02x' % self.Bus.ReadByte(0x$buf + i) for i in range(0x$buf_size)))\""
+    done
 }
 report_hooks+=$'\n'"$(frame_hook)"
 
+# Entering STOP mode (the port only): the WFI in go_to_sleep(), logged as
+# "STOP <A7>".
+stop_hook() {
+    local at
+    at=$("$OBJDUMP" -d "$ELF" | awk '/^[0-9a-f]+ </ {f = $2} f == "<go_to_sleep>:" && $3 == "wfi" {sub(":", "", $1); print $1; exit}')
+    [ -n "$at" ] || return 0
+    echo "cpu AddHook 0x$at \"self.Log(LogLevel.Error, 'STOP %d' % ((self.Bus.ReadDoubleWord(0x4001080C) >> 7) & 1))\""
+}
+report_hooks+=$'\n'"$(stop_hook)"
+
+# What a check of the log finds wrong, on one line; nothing if all is well.
+# A check that does not run to its end (awk stops on an error in its
+# program, or on its input) has found something wrong: its messages and its
+# exit status count, not only what it prints as findings. The checks keep
+# grep from ending them (no match is for awk to report).
+findings() { # $1 check function, $2 log
+    local out status=0
+    out=$("$1" "$2" 2>&1) || status=$?
+    [ "$status" = 0 ] || out+=$'\n'"the check $1 did not run to its end (status $status)"
+    echo -n "$out" | paste -sd';' | sed 's/;/; /g'
+}
+
 # leds: the last frame logged. 153 LEDs of 3 bytes: keys 0-67, underglow 68-152.
 leds_check() { # $1 log; prints what is wrong, nothing if all is well
-    grep -o 'FRAME .*' "$1" | tail -1 | awk '
-        { pwr = $2; hex = $3 }
+    { grep -o 'FRAME .*' "$1" || true; } | tail -1 | awk '
+        { pwr = $2; hex = $4 }
         END {
             if (hex == "") { print "no LED frame sent"; exit }
             n = length(hex) / 6
@@ -212,6 +259,298 @@ leds_check() { # $1 log; prints what is wrong, nothing if all is well
             for (j = 1; j <= 5; j++) if (led[147 + j] != led[68 + tail[j]]) print "LED " 147 + j " is not a copy of underglow LED " tail[j]
             if (pwr != 1) print "LED power (A7) off"
         }'
+}
+
+# A scenario with the mark "asleep": at every STOP the last frame sent is dark and the LED power (A7)
+# is off (issue #53). The scenario marks where it expects the keyboard asleep
+# ("MARK asleep", at least one STOP since the mark before) and awake ("MARK
+# awake": the last frame is lit and A7 on), and ends with a mark.
+leds_sleep_check() { # $1 log; prints what is wrong, nothing if all is well
+    { tr -d '\r' < "$1" | grep -o 'MARK [a-z0-9_]* [0-9]* [01]\|FRAME [01] [0-9]* [0-9a-f]*\|STOP [01]' || true; } | awk '
+        $1 == "FRAME" { hex = $4 }
+        $1 == "STOP" {
+            stops++; all++
+            if (hex == "") print "STOP " all ": no LED frame sent before"
+            else if (hex !~ /^0+$/) print "STOP " all ": LEDs lit"
+            if ($2 != 0) print "STOP " all ": LED power (A7) on"
+        }
+        $1 == "MARK" {
+            marks++; seen[$2]++
+            if ($2 == "asleep" && !stops) print "mark " marks ": not asleep, no STOP"
+            if ($2 == "awake" && (hex == "" || hex ~ /^0+$/)) print "mark " marks ": awake, but the LEDs are dark"
+            if ($2 == "awake" && $4 != 1) print "mark " marks ": awake, but the LED power (A7) is off"
+            stops = 0
+        }
+        END { if (!seen["asleep"] || !seen["awake"]) print "marks missing in the log" }'
+}
+
+# The LED scenarios below turn the instructions executed, logged with each
+# frame, into milliseconds (at the scenario's MIPS). That clock runs behind
+# the emulation's (the CPU waits while booting), so a scenario marks its
+# steps in the log with the same count and the LED power (A7) then ("MARK
+# <name> <instructions> <A7>"), and the checks go by those.
+# A symbol of the ELF for a scenario that changes the firmware's memory. One
+# that is not there fails the scenario ("NOSYM <name>" in the log): it would
+# pass without having tried anything.
+sym_addr() { "$NM" "$ELF" | awk -v s="$1" '$3 == s {print "0x"$1}' | head -1; }
+poke() { # $1 symbol, $2 offset, $3 Python expression of the byte v
+    local a; a=$(sym_addr "$1")
+    [ -n "$a" ] || { echo "python \"print('NOSYM $1')\""; return; }
+    echo "python \"b = self.Machine.SystemBus; v = b.ReadByte($((a + $2))); b.WriteByte($((a + $2)), $3)\""
+}
+mark() { echo "python \"print('MARK $1 %d %d' % (self.Machine['sysbus.cpu'].ExecutedInstructions, (self.Machine.SystemBus.ReadDoubleWord(0x4001080C) >> 7) & 1))\""; }
+led_events() { grep -o 'MARK [a-z0-9_]* [0-9]* [01]\|FRAME [01] [0-9]* [0-9a-f]*\|KEYS [0-9]* [0-9a-f]*\|UNDER [0-9]* [0-9a-f]*\|SHIFT [0-9]* [0-9]* [0-9]*' "$1" || true; }
+
+# For their awk programs: the events of the log, in order, and what a frame
+# is when no indicator shows, "plain": the last key frame RGB Matrix
+# finished and the last underglow frame rgblight finished, LED for LED (the
+# last five of the chain copy underglow LEDs 27, 26, 25, 24, 24). Anything
+# else in a frame is a half-drawn part, a left-over indicator or a wrong LED.
+#   m[name], a7[name]   the marks
+#   shift_at[i], shift_from[i], shift_to[i]   leds-timing: the underglow
+#       animation moved (its last_timer before and after), shifts times
+#   at[e], hex[e]       frame e of n: its time, its colours (green, red, blue)
+#   part_at[i], part[i] a part ("keys", "underglow") finished a frame that
+#       differs from its one before, i of parts
+LED_AWK='
+    function ms(a, b) { return (b - a) / (mips * 1000) }
+    function led(e, i) { return substr(hex[e], i * 6 + 1, 6) }
+    function rgb(e, i) { return substr(hex[e], i * 6 + 3, 2) substr(hex[e], i * 6 + 1, 2) substr(hex[e], i * 6 + 5, 2) }
+    function plain_keys(e,    i) {
+        if (keys_at[e] == "") return 0
+        for (i = 0; i < 68; i++) if (rgb(e, i) != substr(keys_at[e], i * 6 + 1, 6)) return 0
+        return 1
+    }
+    function plain_underglow(e,    i, u) {
+        if (under_at[e] == "") return 0
+        for (i = 0; i < 85; i++) {
+            u = i < 80 ? i : (i == 80 ? 27 : i == 81 ? 26 : i == 82 ? 25 : 24)
+            if (rgb(e, 68 + i) != substr(under_at[e], u * 6 + 1, 6)) return 0
+        }
+        return 1
+    }
+    function plain(e) { return plain_keys(e) && plain_underglow(e) }
+    # the frames a part finished from mark a on that differ from its one before
+    # (react ms before mark b at the latest): how many, and how many of them
+    # without a frame sent within react ms. A frame for every one of them: the
+    # frames must not stop coming while the parts go on changing.
+    function drawn(a, b, which,    i, c) {
+        for (i = 1; i <= parts; i++) if (part_at[i] >= m[a] && ms(part_at[i], m[b]) >= react && (which == "" || part[i] == which)) c++
+        return c + 0
+    }
+    function unsent(a, b,    i, e, c) {
+        e = 1
+        for (i = 1; i <= parts; i++) {
+            if (part_at[i] < m[a] || ms(part_at[i], m[b]) < react) continue
+            while (e <= n && at[e] < part_at[i]) e++
+            if (e > n || ms(part_at[i], at[e]) > react) c++
+        }
+        return c + 0
+    }
+    $1 == "MARK" { m[$2] = $3; a7[$2] = $4; next }
+    $1 == "SHIFT" { shift_at[++shifts] = $2; shift_from[shifts] = $3; shift_to[shifts] = $4; next }
+    $1 == "KEYS" { if ($3 != keys) { part_at[++parts] = $2; part[parts] = "keys" } keys = $3; next }
+    $1 == "UNDER" { if ($3 != under) { part_at[++parts] = $2; part[parts] = "underglow" } under = $3; next }
+    $1 == "FRAME" { at[++n] = $3; hex[n] = $4; keys_at[n] = keys; under_at[n] = under }
+'
+
+# leds-timing: the underglow steps are checked from the mark "steady" to
+# the mark "shift" (where the scenario starts moving its animation), and
+# every frame from "steady" on must be plain. Each of the stretches that
+# follow (to the marks step1 .. step8) must have had its frames looked at,
+# and must have begun with the underglow animation moved by exactly 1 ms,
+# once (the scenario logs each move, "SHIFT <instructions> <last_timer
+# before> <after>"): the keys come every 16 ms and the underglow every
+# 20 ms, so moves of 4 ms, or none, would meet the key drawing at the same
+# four points again. That the moves took is seen in the frames: in stretch
+# s the underglow is about s ms ahead.
+LEDS_TIMING_MIPS=36
+LEDS_TIMING_STEPS=8
+leds_timing_check() { # $1 log; prints what is wrong, nothing if all is well
+    led_events "$1" | awk -v mips=$LEDS_TIMING_MIPS -v react=3 -v nsteps=$LEDS_TIMING_STEPS "$LED_AWK"'
+        END {
+            if (!n) { print "no LED frame sent"; exit }
+            if (keys == "" || under == "") { print "no finished key or underglow frame logged (keys_flush, underglow_flush or their buffers not found?)"; exit }
+            if (!("steady" in m) || !("shift" in m)) { print "marks missing in the log"; exit }
+            for (s = 1; s <= nsteps; s++) if (!(("step" s) in m)) { print "mark step" s " missing in the log: the scenario did not run to its end"; exit }
+            for (e = 1; e <= n; e++) {
+                if (at[e] < m["steady"] || at[e] >= m["step" nsteps]) continue
+                s = 0 # the stretch the frame is in: 0 before the mark shift
+                while (s < nsteps && at[e] >= m[s ? "step" s : "shift"]) s++
+                looked[s]++
+                if (!plain_keys(e)) torn_keys++
+                if (!plain_underglow(e)) torn_under++
+                if (prev != "" && under_at[e] != prev) {
+                    moved[s]++
+                    if (first_change == "") first_change = at[e]
+                    if (s == 0 && last_change != "") {
+                        d = ms(last_change, at[e])
+                        if (d < 18 || d > 22) bad = bad sprintf(" %.1f", d)
+                        steps++
+                    }
+                    last_change = at[e]
+                    # 20 ms steps, moved 1 ms earlier in each stretch: s ms ahead in stretch s
+                    ahead[s] = (20 - ms(first_change, at[e]) % 20) % 20
+                }
+                prev = under_at[e]
+            }
+            if (steps < 10) print "the underglow changed " steps + 0 " times only"
+            if (bad != "") print "underglow steps of" bad " ms, not 20"
+            if (shifts != nsteps) print "the underglow animation was moved " shifts + 0 " times, not " nsteps
+            for (s = 1; s <= nsteps; s++) {
+                lo = m[s > 1 ? "step" (s - 1) : "shift"]; moves = 0
+                for (i = 1; i <= shifts; i++) if (shift_at[i] >= lo && shift_at[i] < m["step" s]) {
+                    moves++
+                    if (shift_to[i] != (shift_from[i] + 65535) % 65536) print "stretch " s ": last_timer went from " shift_from[i] " to " shift_to[i] ", not 1 ms earlier"
+                }
+                if (moves != 1) print "stretch " s ": the underglow animation was moved " moves " times at its start, not once"
+                if (looked[s] < 6) print "stretch " s ": " looked[s] + 0 " frames only"
+                if (moved[s] < 3) { print "stretch " s ": the underglow changed " moved[s] + 0 " times only"; continue }
+                d = ahead[s] - s; if (d < 0) d = -d; if (d > 10) d = 20 - d
+                if (d > 3) printf "stretch %d: the underglow is %.1f ms ahead, not %d: its animation was not moved as asked\n", s, ahead[s], s
+            }
+            if (unsent("steady", "step" nsteps)) print unsent("steady", "step" nsteps) " of " drawn("steady", "step" nsteps) " finished frames that differ were not sent within " react " ms"
+            if (torn_keys) print torn_keys " frames whose keys are not the last key frame finished (half-drawn?)"
+            if (torn_under) print torn_under " frames whose underglow is not the last underglow frame finished"
+        }'
+}
+
+# leds-idle: what the marks of the scenario stand for is said there. A key
+# held must show in a frame within react ms of the mark, and stay; within
+# react ms of its release a frame must be plain again, and all after it.
+# A frame already being made when the key changes may still go out as it
+# was, so it is the first frame with the change that counts; but every
+# frame is either plain or shows the key held, nothing in between.
+LEDS_IDLE_MIPS=72
+leds_idle_check() { # $1 log; prints what is wrong, nothing if all is well
+    led_events "$1" | awk -v mips=$LEDS_IDLE_MIPS -v react=3 "$LED_AWK"'
+        function white(e,    i) { # AL_WHTE: the keys at 60, the underglow at 28
+            for (i = 0; i < 68; i++) if (led(e, i) != "3c3c3c") return 0
+            for (i = 68; i < 153; i++) if (led(e, i) != "1c1c1c") return 0
+            return 1
+        }
+        function level(e,    i) { # AL_BATT at 76 %: 1 to 8 of the number row green (144), the other keys dark, the underglow as it is
+            for (i = 0; i < 68; i++) if (led(e, i) != (i >= 54 && i < 62 ? "900000" : "000000")) return 0
+            return plain_underglow(e)
+        }
+        function shows(what, e) { return what == "white" ? white(e) : level(e) }
+        function dark(e) { return hex[e] ~ /^0+$/ }
+        function count(a, b,    e, c) { for (e = 1; e <= n; e++) if (at[e] >= m[a] && at[e] < m[b]) c++; return c + 0 }
+        function before(a,    e, last) { for (e = 1; e <= n; e++) if (at[e] < m[a]) last = e; return last }
+        function gaps(from, to, lo, hi, what,    e, last, d, c, bad) {
+            for (e = 1; e <= n; e++) {
+                if (at[e] < m[from] || at[e] >= m[to]) continue
+                if (last != "") { d = ms(last, at[e]); c++; if (d < lo || d > hi) bad = bad sprintf(" %.1f", d) }
+                last = at[e]
+            }
+            if (c < 6) print c + 0 " frames only while " what
+            if (bad != "") print "frames" bad " ms apart while " what
+        }
+        # a key held from mark p_on to p_off, released until p_end; shown[p] and
+        # back[p] are the first frame that shows it and the first plain one after.
+        # one: nothing else changes, so one frame each way and no more
+        function press(p, what, name, one,    e, wrong) {
+            shown[p] = back[p] = 0
+            for (e = 1; e <= n; e++) {
+                if (at[e] < m[p "_on"] || at[e] >= m[p "_end"]) continue
+                if (at[e] < m[p "_off"]) {
+                    if (shows(what, e)) { if (!shown[p]) shown[p] = e }
+                    else if (shown[p] || !plain(e)) wrong++
+                } else {
+                    if (plain(e)) { if (!back[p]) back[p] = e }
+                    else if (back[p] || !shows(what, e)) wrong++
+                }
+            }
+            if (wrong) print name ": " wrong " frames that are neither it nor the pattern, or out of turn"
+            if (!shown[p]) print name ": never shown"
+            else if (ms(m[p "_on"], at[shown[p]]) > react) printf "%s: shown %.1f ms late\n", name, ms(m[p "_on"], at[shown[p]])
+            if (!back[p]) print name ": the pattern is not back after the release"
+            else if (ms(m[p "_off"], at[back[p]]) > react) printf "%s: the pattern is back %.1f ms late\n", name, ms(m[p "_off"], at[back[p]])
+            if (one && (count(p "_on", p "_off") != 1 || count(p "_off", p "_end") != 1)) print name ": " count(p "_on", p "_off") " frames while held, " count(p "_off", p "_end") " after the release, not one each"
+            return shown[p] && back[p]
+        }
+        END {
+            if (!n) { print "no LED frame sent"; exit }
+            if (keys == "" || under == "") { print "no finished key or underglow frame logged (keys_flush, underglow_flush or their buffers not found?)"; exit }
+            np = split("a b c d e f", p, " ")
+            for (i = 1; i <= np; i++) need = need " " p[i] "_on " p[i] "_off " p[i] "_end"
+            nn = split("start" need " keys keys_end still still_end dark dark_end", names, " ")
+            for (i = 1; i <= nn; i++) if (!(names[i] in m)) { print "mark " names[i] " missing in the log"; exit }
+
+            # no key held: every frame is plain
+            for (e = 1; e <= n; e++) {
+                if (at[e] < m["start"]) continue
+                held = 0
+                for (i = 1; i <= np; i++) if (at[e] >= m[p[i] "_on"] && at[e] < m[p[i] "_end"]) held = 1
+                if (!held) { checked++; if (!plain(e)) odd++ }
+            }
+            if (checked < 20) print checked + 0 " frames only with no key held"
+
+            # whatever a part finishes that differs is sent, to the end
+            if (unsent("start", "f_end")) print unsent("start", "f_end") " of " drawn("start", "f_end") " finished frames that differ were not sent within " react " ms"
+            if (odd) print odd " frames with no key held that are not the last finished keys and underglow"
+
+            # AL_WHTE, then AL_BATT, for 12 ms each while both parts are animated
+            press("a", "white", "AL_WHTE, animated", 0)
+            press("b", "level", "AL_BATT, animated", 0)
+
+            gaps("keys", "keys_end", 14, 18.5, "the keys alone are drawn (16 ms)")
+            if (drawn("keys", "keys_end", "keys") < 12) print drawn("keys", "keys_end", "keys") " key frames only while the keys alone are drawn"
+            if (drawn("keys", "keys_end", "underglow")) print "the underglow changed while the keys alone were to be drawn"
+
+            # nothing changes: no frame, and the pattern stays lit
+            if (count("still", "still_end")) print count("still", "still_end") " frames while nothing changes"
+            if (a7["still_end"] != 1) print "LED power (A7) off while a still pattern is lit"
+
+            # the same keys on the still pattern: one frame each way
+            press("c", "white", "AL_WHTE, still", 1)
+            press("d", "level", "AL_BATT, still", 1)
+
+            # all dark: no frame, LED power off; a key switches it on, its release off again
+            if (count("dark", "dark_end")) print count("dark", "dark_end") " frames while all is dark"
+            if (!dark(before("dark"))) print "the last frame before the dark stretch is not dark"
+            if (a7["dark_end"] != 0) print "LED power (A7) on while all is dark"
+            what["e"] = "white"; what["f"] = "level"; key["e"] = "AL_WHTE, dark"; key["f"] = "AL_BATT, dark"
+            for (i = 5; i <= 6; i++) if (press(p[i], what[p[i]], key[p[i]], 1)) {
+                if (a7[p[i] "_off"] != 1) print key[p[i]] ": LED power (A7) off while held"
+                if (!dark(back[p[i]])) print key[p[i]] ": not dark again after the release"
+                if (a7[p[i] "_end"] != 0) print key[p[i]] ": LED power (A7) still on after the release"
+            }
+        }'
+}
+
+# leds-cost: the lines "COST <stretch> <instructions> <passes> <in the
+# effects> <in al65_lighting_task> <its longest call>" the scenario prints,
+# against LED_COST_LIMITS: per stretch, the most the LEDs may take of the CPU
+# (the effects and al65_lighting_task together, in percent), and the least
+# and the most the longest al65_lighting_task call may be, in instructions:
+# with the effects running a frame is made and sent (about 38,000), on a
+# still pattern none is (about 400). Measured: animated 14.2 to 14.4 % of
+# the CPU, still 6.4 to 6.5 % (ARM GCC 13.2 and 12.3). The limits leave room
+# for another compiler, not for frames sent while nothing changes (9 %) or
+# for looking at the indicators on every pass of the main loop (7.5 to 8 %).
+# Each stretch must be there once, with every count above zero: hooks that
+# no longer catch the calls must not pass for a low cost.
+LED_COST_LIMITS="animated 17 20000 60000
+still 7.5 1 1000"
+leds_cost_lines() { tr -d '\r' < "$1" | grep -o '^COST [a-z]* [0-9]* [0-9]* [0-9]* [0-9]* [0-9]*$' || true; }
+leds_cost_summary() { # $1 log: "animated 14.6 %, ..."
+    leds_cost_lines "$1" | awk '{ printf "%s%s %.1f %% of the CPU, longest call %d instructions", sep, $2, ($5 + $6) * 100 / $3, $7; sep = "; " }'
+}
+leds_cost_check() { # $1 log; prints what is wrong, nothing if all is well
+    { echo "$LED_COST_LIMITS"; leds_cost_lines "$1"; } | awk '
+        $1 != "COST" { max_cpu[$1] = $2; min_call[$1] = $3; max_call[$1] = $4; order[++want] = $1; next }
+        {
+            seen[$2]++
+            if (!($2 in max_cpu)) { print "a stretch \"" $2 "\" that has no limits"; next }
+            if ($3 < 1 || $5 < 1 || $6 < 1) { print $2 ": nothing counted (" $3 " instructions, " $5 " in the effects, " $6 " in al65_lighting_task): hooks not placed?"; next }
+            cpu = ($5 + $6) * 100 / $3
+            if ($4 < 100) print $2 ": " $4 " passes of the main loop only"
+            if (cpu > max_cpu[$2]) printf "%s: the LEDs take %.1f %% of the CPU, over %s\n", $2, cpu, max_cpu[$2]
+            if ($7 > max_call[$2]) print $2 ": an al65_lighting_task call of " $7 " instructions, over " max_call[$2]
+            if ($7 < min_call[$2]) print $2 ": the longest al65_lighting_task call is " $7 " instructions, under " min_call[$2] ": not what was to be measured"
+        }
+        END { for (i = 1; i <= want; i++) if (seen[order[i]] != 1) print order[i] ": measured " seen[order[i]] + 0 " times, not once" }'
 }
 
 hex() { od -An -tx1 -v "$1" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//'; }
@@ -280,12 +619,28 @@ run() {
     local got_reports="" exp_reports
     got_reports=$(grep -o 'REPORT .*' "$WORK/$name.log" | sed 's/^REPORT //; s/ *$//' | paste -sd'|' | sed 's/|/ | /g' || true)
     exp_reports=$(echo "${reports:-}" | tr -s ' ' | sed 's/^ //; s/ $//')
+    # the LED scenarios: what their check finds in the log
+    local led_check="" led_found="" led_summary=""
+    [ -z "${leds:-}" ] || led_check=leds_check
+    [ -z "${leds_timing:-}" ] || led_check=leds_timing_check
+    [ -z "${leds_idle:-}" ] || led_check=leds_idle_check
+    [ -z "${leds_cost:-}" ] || led_check=leds_cost_check
+    [[ "$2" != *"MARK asleep"* ]] || led_check=leds_sleep_check
+    [ -z "$led_check" ] || led_found=$(findings "$led_check" "$WORK/$name.log")
+    if [ -n "${leds_cost:-}" ] && [ -z "$led_found" ]; then
+        led_summary=$(leds_cost_summary "$WORK/$name.log" 2>&1) || led_found="the figures could not be worked out: $led_summary"
+    fi
     if grep -q "FAULT\|There was an error\|Out of memory" "$WORK/$name.log"; then
         echo "FAIL $name: $(grep -m1 -o 'FAULT.*\|There was an error.*\|Out of memory' "$WORK/$name.log")"
         fail=1
-    elif [ -n "${leds:-}" ] && [ -n "$(leds_check "$WORK/$name.log")" ]; then
-        echo "FAIL $name: LED frame: $(leds_check "$WORK/$name.log" | paste -sd';' | sed 's/;/; /g')"
+    elif grep -q '^NOSYM ' "$WORK/$name.log"; then
+        echo "FAIL $name: not in the ELF: $(tr -d '\r' < "$WORK/$name.log" | sed -n 's/^NOSYM //p' | sort -u | paste -sd' ')"
         fail=1
+    elif [ -n "$led_check" ] && [ -n "$led_found" ]; then
+        echo "FAIL $name: $led_found"
+        fail=1
+    elif [ -n "${leds_cost:-}" ]; then
+        echo "ok   $name ($led_summary)"
     elif [ -n "${reports+x}" ] && [ "$got_reports" != "$exp_reports" ]; then
         echo "FAIL $name: keyboard reports differ"
         echo "  got:      $got_reports"
@@ -311,6 +666,118 @@ nkro_none="55 12 06 00 $(zeros 16)"
 # USB position: boot, then A pressed and released. NKRO is on in fresh
 # settings: modifiers, then the key bits (A = usage 4: 0x10 in the first).
 leds=1 run leds 'emulation RunFor "1"' - true true
+
+# USB position, the default effects, the CPU at half speed so that RGB Matrix
+# takes more than a millisecond to draw the keys (over several passes of the
+# main loop). For 0.3 s the underglow (rainbow swirl, 20 ms) changes every
+# 20 ms. Then the underglow animation is moved 1 ms earlier every 0.1 s (its
+# last_timer, the first field of animation_status, taken down by one):
+# over the 8 stretches its frames are sent at every point of the key
+# drawing, and none may carry half-drawn keys.
+shift_underglow() {
+    local a; a=$(sym_addr animation_status)
+    [ -n "$a" ] || { echo "python \"print('NOSYM animation_status')\""; return; }
+    echo "python \"b = self.Machine.SystemBus; v = b.ReadWord($a); b.WriteWord($a, (v - 1) & 0xFFFF); print('SHIFT %d %d %d' % (self.Machine['sysbus.cpu'].ExecutedInstructions, v, b.ReadWord($a)))\""
+}
+leds_timing=1 run leds-timing "
+cpu PerformanceInMips $LEDS_TIMING_MIPS
+emulation RunFor \"1\"
+$(mark steady)
+emulation RunFor \"0.3\"
+$(mark shift)
+$(for i in $(seq $LEDS_TIMING_STEPS); do shift_underglow; echo 'emulation RunFor "0.1"'; mark "step$i"; done)" - true true
+
+# USB position. The settings are changed in the firmware's memory, as its
+# keys would (the marks say where in the log). A key is held for 12 ms and
+# then released, <x>_on .. <x>_off .. <x>_end:
+#   a, b   AL_WHTE (al65_led_white), then AL_BATT (al65_led_battery_query),
+#       while both parts are animated: frames that show it, then frames
+#       that do not
+#   keys .. keys_end   the underglow animation stopped (rgblight_status.
+#       timer_enabled, its second byte): only the keys change, one frame per
+#       key frame
+#   still .. still_end   the keys in one colour too (rgb_matrix_config.mode
+#       1, the bits above enable): nothing changes, no frame
+#   c, d   AL_WHTE, then AL_BATT: one frame that shows it (all white; the
+#       level, 76 %, as 1 to 8 of the number row in green), one with the
+#       pattern back
+#   dark .. dark_end   the underglow drawn at brightness 0 (rgblight_config.
+#       val, its fourth byte, one step of the animation) and the key lighting
+#       off (rgb_matrix_config.enable, the low two bits): all dark, no frame,
+#       the LED power (A7) off
+#   e, f   AL_WHTE, then AL_BATT: one frame that shows it and A7 on, a dark
+#       frame and A7 off
+hold() { # $1 mark prefix, $2 symbol: held for 12 ms, released for 50 ms
+    mark "$1_on"; poke "$2" 0 1; echo 'emulation RunFor "0.012"'
+    mark "$1_off"; poke "$2" 0 0; echo 'emulation RunFor "0.05"'
+    mark "$1_end"
+}
+leds_idle=1 run leds-idle "
+cpu PerformanceInMips $LEDS_IDLE_MIPS
+emulation RunFor \"1\"
+$(mark start)
+emulation RunFor \"0.1\"
+$(hold a al65_led_white)
+$(hold b al65_led_battery_query)
+$(poke rgblight_status 1 0)
+emulation RunFor \"0.05\"
+$(mark keys)
+emulation RunFor \"0.25\"
+$(mark keys_end)
+$(poke rgb_matrix_config 0 '(v & 0x03) | 0x04')
+emulation RunFor \"0.1\"
+$(mark still)
+emulation RunFor \"0.3\"
+$(mark still_end)
+$(hold c al65_led_white)
+$(hold d al65_led_battery_query)
+$(poke rgblight_config 3 0)
+$(poke rgblight_status 1 1)
+emulation RunFor \"0.05\"
+$(poke rgblight_status 1 0)
+$(poke rgb_matrix_config 0 'v & 0xFC')
+emulation RunFor \"0.1\"
+$(mark dark)
+emulation RunFor \"0.2\"
+$(mark dark_end)
+$(hold e al65_led_white)
+$(hold f al65_led_battery_query)" - true true
+
+# USB position: what the LEDs cost, for 0.1 s with the default effects and
+# for 0.1 s with a still pattern (as in leds-idle). Hooks around the calls of
+# rgblight_task and rgb_matrix_task in keyboard_task (the effects) and of
+# al65_lighting_task count the instructions spent in them, in a stretch of
+# memory the firmware does not use (0x60000000, the platform's FSMC bank);
+# they are placed after booting, a hook on every pass makes Renode slow.
+call_of() { "$OBJDUMP" -d "$ELF" | awk -v f="<$1>" '$4 == "bl" && $6 == f && !done {sub(":", "", $1); print "0x" $1; done = 1}'; }
+COST=$((0x60000000)) # +0 passes, +8 effects, +16 al65_lighting_task, +24 its longest call, +32 / +40 where each began, +48 instructions at the start
+cost_span() { # $1 first address, $2 address after, $3 Python run with the instructions spent as d, $4 slot for the start
+    echo "cpu AddHook $1 \"self.Bus.WriteQuadWord($((COST + $4)), self.ExecutedInstructions)\""
+    echo "cpu AddHook $2 \"b = self.Bus; s = b.ReadQuadWord($((COST + $4))); d = self.ExecutedInstructions - s; b.WriteQuadWord($((COST + $4)), 0); s and ($3)\""
+}
+cost_add() { echo "b.WriteQuadWord($((COST + $1)), b.ReadQuadWord($((COST + $1))) + $2)"; }
+cost_hooks() {
+    local fx_a fx_b lt
+    fx_a=$(call_of rgblight_task); fx_b=$(call_of rgb_matrix_task); lt=$(call_of al65_lighting_task)
+    [ -n "$fx_a" ] && [ -n "$fx_b" ] && [ -n "$lt" ] && [ $((fx_a + 4)) = $((fx_b)) ] || return 0
+    cost_span "$fx_a" "$(printf '0x%x' $((fx_b + 4)))" "$(cost_add 8 d), $(cost_add 0 1)" 32
+    cost_span "$lt" "$(printf '0x%x' $((lt + 4)))" "$(cost_add 16 d), d > b.ReadQuadWord($((COST + 24))) and b.WriteQuadWord($((COST + 24)), d)" 40
+}
+cost_start() { echo "python \"b = self.Machine.SystemBus; [b.WriteQuadWord($COST + 8 * i, 0) for i in range(6)]; b.WriteQuadWord($((COST + 48)), self.Machine['sysbus.cpu'].ExecutedInstructions)\""; }
+cost_end() { echo "python \"b = self.Machine.SystemBus; print('COST $1 %d %d %d %d %d' % ((self.Machine['sysbus.cpu'].ExecutedInstructions - b.ReadQuadWord($((COST + 48))),) + tuple(b.ReadQuadWord($COST + 8 * i) for i in range(4))))\""; }
+leds_cost=1 run leds-cost "
+cpu PerformanceInMips 72
+emulation RunFor \"1\"
+$(cost_hooks)
+$(cost_start)
+emulation RunFor \"0.1\"
+$(cost_end animated)
+$(poke rgblight_status 1 0)
+$(poke rgb_matrix_config 0 '(v & 0x03) | 0x04')
+emulation RunFor \"0.1\"
+$(cost_start)
+emulation RunFor \"0.1\"
+$(cost_end still)" - true true
 
 reports="nkro 00 10 $(zeros 15) | nkro 00 $(zeros 16)" run boot '
 emulation RunFor "1.5"
@@ -356,18 +823,22 @@ run 24g-sleep "
 emulation RunFor \"1.5\"
 $(module_says 55 03 00 04 00)
 emulation RunFor \"0.5\"
+$(mark awake)
 $(module_says 55 03 02 04 AA)
 emulation RunFor \"0.5\"
+$(mark asleep)
 phase
 sysbus.gpioPortA.keyA Press
 emulation RunFor \"0.001\"
 sysbus.gpioPortA.keyA Release
 emulation RunFor \"0.5\"
+$(mark asleep)
 phase
 sysbus.gpioPortA.keyA Press
 emulation RunFor \"0.1\"
 sysbus.gpioPortA.keyA Release
 emulation RunFor \"1.5\"
+$(mark awake)
 phase
 $(module_says 55 03 00 04 00)
 emulation RunFor \"1\"" \
@@ -536,18 +1007,22 @@ $(module_says 55 03 00 01 00)
 emulation RunFor \"0.5\"
 $idle_10min
 emulation RunFor \"0.5\"
+$(mark asleep)
 phase
 sysbus.gpioPortA.keyA Press
 emulation RunFor \"0.1\"
 sysbus.gpioPortA.keyA Release
 emulation RunFor \"1\"
+$(mark awake)
 phase
 $idle_10min
 emulation RunFor \"0.5\"
+$(mark asleep)
 sysbus Tag <0x40002804, 0x40002807> \"RTC_CRL\" 0x0000002A
 sysbus.nvic OnGPIO 41 true
 sysbus.nvic OnGPIO 41 false
-emulation RunFor \"1\"" \
+emulation RunFor \"1\"
+$(mark asleep)" \
     "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $wake_up $(start_cmd 1) $nkro_a $nkro_none | $wake_up $module_stop" false true
 
 check_names

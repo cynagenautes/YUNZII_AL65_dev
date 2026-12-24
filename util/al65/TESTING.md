@@ -98,7 +98,45 @@ firmware sends them):
 - `leds` (the port only, it hooks its WS2812 driver): a second after boot,
   the last frame sent to the LED chain has key and underglow LEDs lit by the
   default effects, LEDs 148-152 copy underglow LEDs 27, 26, 25, 24, 24 (the
-  vendor's mapping of the end of the strip) and the LED power (A7) is on- `bt`: BT switch position: 60 wake-up bytes and the "YUNZII AL65 BT1" start
+  vendor's mapping of the end of the strip) and the LED power (A7) is on
+- `leds-timing` (the port only, #39): at half the CPU speed, so that RGB
+  Matrix needs more than a millisecond to draw the keys over several passes
+  of the main loop. For 0.3 s the underglow (rainbow swirl) changes every
+  20 ms, as its effect says (the vendor firmware showed it at 16 / 32 ms
+  steps, with the keys). Then the underglow animation is moved 1 ms earlier
+  every 0.1 s, eight times, so its frames meet the key drawing at every
+  phase: every frame must be plain (below), never with a half-drawn part.
+  So that it cannot pass without having tried: each of the eight stretches
+  must have had frames looked at and must have begun with the animation
+  moved by exactly 1 ms, once (each move is logged with its time and the
+  value before and after), and in stretch s the underglow must be about
+  s ms ahead in the frames
+- `leds-idle` (the port only, #39): the settings are changed in the
+  firmware's memory, as its keys would. With the underglow animation
+  stopped only the keys change: one frame per key frame, 16 ms apart. With
+  the keys in one colour too nothing changes: no frame is sent, and the LED
+  power stays on. With everything dark no frame is sent and the LED power
+  (A7) is off. In each of the three states (animated, still, dark) AL_WHTE
+  and then AL_BATT are held for 12 ms: a frame shows it within 3 ms (all
+  white; the level, 76 %, as 1 to 8 of the number row in green over the
+  underglow as it is) and a plain one follows within 3 ms of the release.
+  On still and dark LEDs that is exactly one frame each way; on dark LEDs
+  A7 goes on and off again. On animated LEDs a frame already being made
+  when the key changes may still go out as it was: the first frame with the
+  change counts, and all after it must have it. Every frame is either plain
+  or shows the key held, and plain whenever no key is held
+- `leds-cost` (the port only, #39): the instructions spent on the LEDs
+  (rgblight_task, rgb_matrix_task and al65_lighting_task, counted by hooks
+  around their calls) over 0.1 s with the default effects and 0.1 s with a
+  still pattern, and the longest al65_lighting_task call (a frame made and
+  sent), against the limits in `run.sh` (`LED_COST_LIMITS`). The `ok` line
+  gives the figures. The limits are loose enough for another compiler and
+  tight enough to fail when frames are sent while nothing changes or the
+  indicators are looked at on every pass of the main loop. Each stretch
+  must be measured once with every count above zero, and with the effects
+  running the longest call must be a frame's worth: hooks that no longer
+  catch the calls do not pass for a low cost
+- `bt`: BT switch position: 60 wake-up bytes and the "YUNZII AL65 BT1" start
   command twice; after the module reports "connected", the battery frame
   (`55 02 09 4C`), then an NKRO frame with A pressed and one with nothing
 - `bt-host-key`: Bluetooth, Fn+Q (`AL_BT1`) held 3 s: the pair command. Fn+Q
@@ -144,6 +182,31 @@ phase).
 A scenario can name the output of a known bug: it is reported as `known`
 without failing, and turns `ok` once the fix lands (then drop the known output
 from `run.sh`). None at the moment.
+
+The LED scenarios go by what the hooks log: each frame sent (`ws2812_flush`)
+and each frame RGB Matrix or rgblight finishes (`keys_flush`,
+`underglow_flush`). A frame is plain when it is the last finished key frame
+and the last finished underglow frame, LED for LED: what every frame must be
+while no indicator shows. And whenever a part finishes a frame that differs
+from its one before, a frame must be sent within 3 ms: the frames may not
+stop coming while the parts go on changing.
+
+Their times are the instructions executed, logged with each of those events.
+That clock runs behind the emulation's (the CPU waits while booting), so the
+scenarios log a mark with the same count (and the LED power, A7) at each step
+and the checks go by the marks.
+
+A check that does not run to its end, awk stopping on an error in its program
+for one, fails its scenario like a finding: its messages and exit status count,
+not only what it prints. A scenario that changes the firmware's memory fails
+when the ELF does not have the symbol.
+
+`24g-sleep` and `bt-idle-sleep` also check the LEDs (#53): at every STOP (a hook
+on the `WFI` in `go_to_sleep()`) the last frame sent is dark and the LED power is
+off, and once awake the LEDs are lit again. The other path to dark LEDs, the PC
+asleep over USB (`usb_suspend_task()`), is not covered: USB is not modelled. On
+the keyboard: put the PC to sleep with the cable in, the LEDs go dark, and come
+back when it wakes.
 
 In the emulator any interrupt ends `WFI`, also in STOP mode, where the real
 MCU only wakes on EXTI lines: do not send module bytes to a sleeping keyboard
