@@ -11,6 +11,10 @@
 #         no pair command once it is in another mode (#45, #47)
 #   24g   2.4G switch position: start command for mode 4
 #   usb   USB switch position: module stop command
+#   usb-empty-battery  the same with USB power and a battery that reads 0 % at
+#         boot: no sleep, the keyboard stays on the bus (#44)
+#   bt-empty-battery  Bluetooth, 0 %, no USB power: second-level sleep; the
+#         USB cable wakes it for good
 #   24g-sleep  2.4G: the PC sleeps, the keyboard stops the module and enters
 #         STOP mode; a key bounce does not wake it, a key press does, and the
 #         link comes back
@@ -807,6 +811,33 @@ run usb 'emulation RunFor "1.5"' "$(zeros 60) 55 02 00 00" true true
 module_says() { local b; for b in "$@"; do echo "sysbus.usart1 WriteChar 0x$b"; done; }
 wake_up="$(zeros 60)"
 module_stop="55 02 00 00"
+empty_battery='sysbus WriteDoubleWord 0x400127FC 2617' # models/adc.py: 0 %
+
+# USB position with USB power (B9 high), and the battery reads 0 % at boot
+# (issue #44): no second-level sleep. A keyboard asleep would be woken by A and
+# stop the module a second time: nothing may be sent in the second phase.
+reports="nkro 00 10 $(zeros 15) | nkro 00 $(zeros 16)" run usb-empty-battery "
+$empty_battery
+sysbus.gpioPortB OnGPIO 9 true
+emulation RunFor \"1\"
+phase
+sysbus.gpioPortA.keyA Press
+emulation RunFor \"0.3\"
+sysbus.gpioPortA.keyA Release
+emulation RunFor \"0.3\"" "$wake_up $module_stop |" true true
+
+# Bluetooth position, 0 % and no USB power. One phase each:
+#   - boot: the module is stopped, second-level sleep
+#   - the USB cable plugged in (B9, and EXTI line 9 by hand: the GPIO model
+#     does not pass its inputs on): it wakes and stays awake, the module is
+#     started
+run bt-empty-battery "
+$empty_battery
+emulation RunFor \"1\"
+phase
+sysbus.gpioPortB OnGPIO 9 true
+sysbus.exti OnGPIO 9 true
+emulation RunFor \"1\"" "$wake_up $module_stop | $wake_up $(start_cmd 1) $(start_cmd 1)" false true
 
 # 2.4G, the dongle reports the PC asleep (55 03 02 04 AA): the firmware stops
 # the module (Second_Level_Sleep: wake-up bytes + stop command) and enters
