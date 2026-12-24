@@ -25,8 +25,9 @@ void module_pair(uint8_t mode);  // pair with a new host on that mode
 void module_stop(void);          // off (USB position)
 void module_keepalive(void);     // short run of wake-up bytes while idle
 
-/* Send everything queued now, waiting the module's pace (before sleeping). */
-void module_flush(void);
+/* Sends what is due. True once everything queued went out and the module had
+ * its pause after it: before sleeping, call it until then. */
+bool module_flushed(void);
 /* After the keyboard slept with the module left on: wake the module up and
  * restart it on the current mode before the next report. */
 void module_wake_before_next_report(void);

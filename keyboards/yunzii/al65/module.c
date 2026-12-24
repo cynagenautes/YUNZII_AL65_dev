@@ -48,6 +48,7 @@
 #define POWER_ON_MS 350    // wake-up bytes to start / pair
 #define COMMAND_GAP_MS 10  // after each copy of start / pair
 #define STOP_SETTLE_MS 120 // wake-up bytes to stop
+#define STOP_GAP_MS 10     // after stop, as the vendor: the UART needs 0.1 ms, then the MCU may stop (issue #62)
 #define REPORT_GAP_BT_MS 8
 #define REPORT_GAP_24G_MS 2
 #define WAKE_START_MS 10 // after the wake-up bytes, before a report: start once
@@ -214,7 +215,7 @@ void module_stop(void) {
     new_command(mode);
     const uint8_t cmd[] = {FRAME_SYNC, 0x02, 0x00, 0x00};
     push_wake_up(STOP_SETTLE_MS);
-    push_frame(cmd, sizeof(cmd), 0, false);
+    push_frame(cmd, sizeof(cmd), STOP_GAP_MS, false);
 }
 
 void module_keepalive(void) {
@@ -225,9 +226,9 @@ void module_wake_before_next_report(void) {
     wake_before_report = true;
 }
 
-static void tx_drain(void);
-void        module_flush(void) {
-    tx_drain();
+bool module_flushed(void) {
+    tx_task();
+    return !tx_count && timer_elapsed32(tx_pause_from) >= tx_pause_ms;
 }
 
 /* ---- Reports ---- */
@@ -360,11 +361,7 @@ static void rx_task(void) {
 /* The vendor firmware sent these the way it sent everything, in place and
  * with waits: so do this. The queue goes out first, in order. */
 static void tx_drain(void) {
-    while (tx_count) {
-        tx_task();
-        if (tx_count) wait_ms(1);
-    }
-    while (timer_elapsed32(tx_pause_from) < tx_pause_ms) {
+    while (!module_flushed()) {
         wait_ms(1);
     }
 }

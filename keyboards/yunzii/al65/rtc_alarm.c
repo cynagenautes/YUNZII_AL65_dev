@@ -96,10 +96,21 @@ bool al65_rtc_alarm_init(void) {
     return true;
 }
 
+/* The RTC counts on while the alarm is not armed, and sets its flag 26 minutes
+ * after the last reset of the counter, with no interrupt to clear it. Deep-sleep
+ * (STOP) is not entered while it is set: "all EXTI line pending status and
+ * related peripheral flags must be reset", or the program "will skip the entry
+ * process" (GD32F30x User Manual, 3.3.4; RM0008 names the RTC alarm flag). */
+void al65_rtc_alarm_clear_flag(void) {
+    wait_rtc_off();
+    RTC->CRL = RTC_CRL_RSF | RTC_CRL_OWF | RTC_CRL_SECF; // a 1 leaves a flag as it is
+}
+
 /* Count from 0 to the alarm from now on. */
 void al65_rtc_alarm_arm(void) {
     backup_domain_access();
     counter_reset();
+    al65_rtc_alarm_clear_flag();
     al65_rtc_alarm_fired = false;
     exti17(true);
     /* ChibiOS' priority for EXTI 17 (the vendor used 0, above the kernel's

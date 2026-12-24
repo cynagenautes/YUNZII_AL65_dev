@@ -72,7 +72,9 @@ USB. `run.sh` adds what the firmware needs to reach its main loop:
   port): then the model writes the readings to the memory DMA1 channel 1
   points at, sets its flags and raises its interrupt
 - `models/dma.py`: DMA1's registers (no transfers of its own)
-- tags: LSI ready, RTC synchronised, 128 KB flash size signature
+- `models/rtc_crl.py`: RTC_CRL with its flags cleared as the MCU does; a
+  scenario can set the alarm flag. The rest of the RTC is not there
+- tags: LSI ready, 128 KB flash size signature
 - the settings storage starts blank (0xFF) at `0x0807E000`, where both
   firmwares put it (#19)
 - 0xDEADBEEF at 0x080000F0: `encode_boot()` (`smart.c`) hangs unless the
@@ -83,7 +85,9 @@ USB. `run.sh` adds what the firmware needs to reach its main loop:
   simulator's memory (not the ELF) to test `EXC_RETURN` instead
 - STOP mode stops the system tick (SysTick), as the hardware does: a tick
   just after the WFI could still end Renode's STOP, in some builds and not in
-  others
+  others. (The firmware stops it as well, `sleep-stray`)
+- behind the WFI of STOP mode the system clock is the internal 8 MHz: a
+  scenario that ends awake on it says "slow" and fails
 - key A (matrix [2,1]) wired so it can be pressed from the script, its row
   also to EXTI line 2 (the GPIO model does not pass inputs on to EXTI), so a
   key edge ends STOP mode
@@ -217,6 +221,46 @@ In the emulator any interrupt ends `WFI`, also in STOP mode, where the real
 MCU only wakes on EXTI lines: do not send module bytes to a sleeping keyboard
 in a scenario and take the result for a wake-up by key.
 
+### On the way into STOP mode (#61)
+
+That the keyboard is awake does not say why. The `sleep-*` scenarios therefore
+name, for each phase, what ended its STOPs and how it was left (`wakes="..."`,
+`wake_phases` in `run.sh`), from hooks on the `WFI` and on the EXTI handlers:
+
+- `awake`: it never got to the `WFI`, the sleep was given up on the way
+- `2 awake`: STOP, ended by EXTI line 2 (the row of A). Lines 0-4 are the rows,
+  9 the USB cable, 14 and 15 the switch, 17 the RTC alarm
+- `none ...`: the `WFI` ended without any of them, as no real STOP does
+- `2 asleep`: line 2 ended the STOP, and it went back to sleep
+- `flagged`: a STOP was begun with the RTC alarm flag set. Renode does not mind;
+  the MCU's manual says that it does not stop then
+
+The scenarios:
+
+- `sleep-race-key`: 2.4G, the PC sleeps; A is pressed, or pressed and released,
+  while the module is being stopped, or one instruction before the `WFI`
+- `sleep-race-first`: Bluetooth, idle: A is pressed 2 ms before the 10 minutes
+  are over, or one instruction before the `WFI`. Its press and release are sent
+- `sleep-race-usb`: 0 % battery: the USB cable is plugged in while the module is
+  being stopped, or one instruction before the `WFI`. Before that, A held down
+  at 0 % wakes the keyboard once, not over and over
+- `sleep-race-switch`: the switch moves while the module is being stopped, one
+  instruction before the `WFI`, or 5 ms before the sleep (it counts after 20 ms)
+- `sleep-race-alarm`: A is pressed while the RTC alarm moves the keyboard on to
+  the second level (not sent), or together with the alarm (sent)
+- `sleep-alarm-flag`: the RTC alarm flag, set 26 minutes after the counter was
+  last reset, is cleared before each STOP
+- `sleep-held-key`: 2.4G, the PC sleeps with A held down: asleep, and only a new
+  key wakes it. It passed before #61 was fixed too: it guards the fix
+- `sleep-stray`: a system tick that ends the `WFI`, and a glitch on the USB pin,
+  do not wake the keyboard; and if the MCU never stops, it gives up after 100
+  tries and stays awake
+
+What they do not show: that the real MCU, with an interrupt pending and
+PRIMASK set, falls through the `WFI` as the ARM manual says, that it refuses
+to stop with the alarm flag set, and that STOP draws what it should. "The way
+into STOP mode, on the keyboard" below has a build for the first.
+
 ## Settings storage test on the keyboard (issue #19)
 
 The settings live in the MCU flash (wear leveling): writes go to a log,
@@ -245,6 +289,23 @@ level (module off). A test build can shorten both, here to 30 seconds each:
 `-DRGB_MATRIX_WIRELESS_TIME=30000 -DRTC_ALARM_SECONDS=30`.) Rebuild from
 clean (`rm -rf .build/obj_yunzii_al65_default`) when the flags change, and
 do not publish such a build.
+
+## The way into STOP mode, on the keyboard (issue #61)
+
+From the LEDs going dark to the `WFI` it takes 130 ms or less, and the last bit
+before the `WFI` takes microseconds: not to be hit by hand. A test build holds
+the keyboard there, for twice `AL65_SLEEP_HOLD_MS`: first with interrupts on,
+the keys watched as while the module is being stopped, then with interrupts
+off, one instruction before the `WFI`. Only before the first STOP of a sleep:
+
+    make yunzii/al65:default SKIP_GIT=yes \
+        EXTRAFLAGS="-DAL65_SLEEP_HOLD_MS=3000 -DAL65_IDLE_SLEEP_MS=15000 -DRTC_ALARM_SECONDS=60"
+
+Something pressed, plugged in or moved in the first 3 seconds of darkness wakes
+the keyboard at once (a key) or when they are over (the cable, the switch); in
+the 3 seconds after that, at their end. Keep a key down until the LEDs are
+back. A keyboard that stays dark has missed it. Rebuild from clean when the
+flags change, and do not publish such a build.
 
 Not covered anywhere without hardware: USB (enumeration, suspend / wakeup,
 VIA over raw HID), the RTC itself (alarm timing), the LED chain timing, the wireless module itself and the
