@@ -75,6 +75,9 @@ uint8_t al65_mode(void);          // the mode switch
 bool    al65_host_reachable(void); // USB, or the wireless link is up
 /* AL_BT1-3 / AL_24G: true when it acted on the key (its mode is on) */
 bool al65_wireless_key(uint16_t keycode, bool pressed);
+#ifdef AL65_HOST_SWITCH_TEST
+void al65_host_switch_test(void); // test build only (util/al65/TESTING.md)
+#endif
 /* The LED of the wireless host, while connecting / pairing / just connected */
 bool al65_wireless_indicator(uint8_t *led, uint8_t *r, uint8_t *g, uint8_t *b);
 

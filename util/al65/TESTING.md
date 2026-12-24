@@ -246,6 +246,27 @@ level (module off). A test build can shorten both, here to 30 seconds each:
 clean (`rm -rf .build/obj_yunzii_al65_default`) when the flags change, and
 do not publish such a build.
 
+## Host switch test on the keyboard (pull request #71, step 4)
+
+Fn+W and Fn+Q within 0.3 s, from a connection to host 1: the start command for
+host 2 waits 350 ms for its wake-up bytes, and is replaced before it goes out.
+The module is then told to start the host it never left. Does it report the
+connection again? Fingers are too slow to try that every time. A test build
+plays the two keys:
+
+    make yunzii/al65:default SKIP_GIT=yes EXTRAFLAGS=-DAL65_HOST_SWITCH_TEST
+
+Fn + right Ctrl (`AL_BATT`, which no longer shows the battery level) then has
+`al65_wireless_key()` see AL_BT2 pressed, released 50 ms later, AL_BT1 pressed
+at 100 ms and released at 150 ms. It only starts with host 1 connected, and not
+again before the module has reported that connection once more. The Q key's LED
+tells: blinking slowly while the keyboard waits, lit for 3 s once connected.
+
+`bt-host-switch-test` in `run.sh` checks that build: two times the wake-up
+bytes, then the start command of host 1 only. CI builds it as an artifact of
+its own. Rebuild from clean (`rm -rf .build/obj_yunzii_al65_default`) when the
+flags change, and do not publish such a build.
+
 Not covered anywhere without hardware: USB (enumeration, suspend / wakeup,
 VIA over raw HID), the RTC itself (alarm timing), the LED chain timing, the wireless module itself and the
 clone MCU's own quirks.

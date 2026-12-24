@@ -9,6 +9,8 @@
 #         to USB it does not (#45)
 #   bt-pair-switch  Bluetooth: the switch moves around the end of those 3 s:
 #         no pair command once it is in another mode (#45, #47)
+#   bt-host-switch-test  only for a build with -DAL65_HOST_SWITCH_TEST: Fn +
+#         right Ctrl plays Fn+W, Fn+Q within 150 ms. BT2 is never started
 #   24g   2.4G switch position: start command for mode 4
 #   usb   USB switch position: module stop command
 #   usb-empty-battery  the same with USB power and a battery that reads 0 % at
@@ -1055,6 +1057,77 @@ sysbus.nvic OnGPIO 41 false
 emulation RunFor \"1\"
 $(mark asleep)" \
     "$wake_up $(start_cmd 1) $(start_cmd 1) 55 02 09 4c | $wake_up $(start_cmd 1) $nkro_a $nkro_none | $wake_up $module_stop" false true
+
+# The test build for the keyboard (TESTING.md, AL65_HOST_SWITCH_TEST). The
+# reports here are the calls of module_start() (the host asked for) and the
+# keyboard reports. One phase each:
+#   - Bluetooth, started, not connected yet
+#   - Fn + right Ctrl: refused, nothing is sent
+#   - BT1 connected: the battery level
+#   - Fn + right Ctrl, and once more 50 ms later, which must not start it
+#     again. BT2 is asked for, and BT1 100 ms later: the wake-up bytes of both
+#     go out, but only the start command of BT1
+#   - A before the module reports the connection: QMK hands it over, nothing is
+#     sent
+#   - the module reports BT1 connected: the battery level, and A is sent
+# Right Ctrl = matrix [4,10] (column PA15) shares the row of Fn, PA4.
+if "$NM" "$ELF" | grep ' al65_host_switch_test$' > /dev/null; then
+    tap_ctrl='sysbus.gpioPortA.keyCtrl Press
+emulation RunFor "0.03"
+sysbus.gpioPortA.keyCtrl Release'
+    tap_a='sysbus.gpioPortA.keyA Press
+emulation RunFor "0.1"
+sysbus.gpioPortA.keyA Release
+emulation RunFor "0.1"'
+    a_reports="nkro 00 10 $(zeros 15) | nkro 00 $(zeros 16)"
+    reports="start 01 | start 02 | start 01 | $a_reports | $a_reports" run bt-host-switch-test "
+include @$HERE/models/and_gate.cs
+machine LoadPlatformDescriptionFromString \"\"\"
+keyCtrl: Miscellaneous.Button @ gpioPortA 5
+    invert: true
+    -> orCtrl@1
+orCtrl: Miscellaneous.CombinedInput @ none
+    numberOfInputs: 2
+    -> rowA4@1
+rowA4: Miscellaneous.AndGate @ none
+    -> gpioPortA@4 | exti@4
+orFn: Miscellaneous.CombinedInput @ none
+    numberOfInputs: 2
+    -> rowA4@0
+keyFn:
+    -> orFn@1
+gpioPortA:
+    15 -> orCtrl@0
+gpioPortB:
+    3 -> orFn@0
+\"\"\"
+sysbus.gpioPortA.keyCtrl Release
+sysbus.gpioPortA.keyFn Press
+sysbus.gpioPortA.keyFn Release
+cpu AddHook \`sysbus GetSymbolAddress \"module_start\"\` \"self.Log(LogLevel.Error, 'REPORT start %02x' % self.GetRegisterUnsafe(0).RawValue); self.Log(LogLevel.Error, 'START AT %s' % self.Bus.Machine.ElapsedVirtualTime.TimeElapsed)\"
+emulation RunFor \"1\"
+phase
+sysbus.gpioPortA.keyFn Press
+emulation RunFor \"0.1\"
+$tap_ctrl
+emulation RunFor \"0.4\"
+phase
+$(module_says 55 03 00 01 00)
+emulation RunFor \"1.5\"
+phase
+$tap_ctrl
+emulation RunFor \"0.02\"
+$tap_ctrl
+sysbus.gpioPortA.keyFn Release
+emulation RunFor \"0.9\"
+phase
+$tap_a
+phase
+$(module_says 55 03 00 01 00)
+emulation RunFor \"1.5\"
+$tap_a" \
+        "$wake_up $(start_cmd 1) $(start_cmd 1) | | 55 02 09 4c | $wake_up $wake_up $(start_cmd 1) $(start_cmd 1) | | 55 02 09 4c $nkro_a $nkro_none" false true
+fi
 
 check_names
 exit $fail

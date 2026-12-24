@@ -129,6 +129,10 @@ static void wl_stress(void) {
 }
 #endif
 
+#if defined(AL65_WL_STRESS) && defined(AL65_HOST_SWITCH_TEST)
+#    error "both test builds use AL_BATT: one at a time"
+#endif
+
 /* A keyboard keycode that stands for a standard one: held as that one. */
 static bool press_as(uint16_t keycode, keyrecord_t *record) {
     if (record->event.pressed) {
@@ -215,6 +219,10 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
 #ifdef AL65_WL_STRESS
             if (record->event.pressed) {
                 wl_stress();
+            }
+#elif defined(AL65_HOST_SWITCH_TEST)
+            if (record->event.pressed) {
+                al65_host_switch_test();
             }
 #else
             al65_led_battery_query = record->event.pressed;

@@ -234,6 +234,43 @@ static void long_press_task(void) {
     }
 }
 
+#ifdef AL65_HOST_SWITCH_TEST
+/* Test build only (util/al65/TESTING.md, step 4 of pull request #71): AL_BATT
+ * plays Fn+W and then Fn+Q as fast as no hand does for sure, to have the start
+ * command for BT2 replaced while it waits for its wake-up bytes (POWER_ON_MS,
+ * 350 ms). Only the keys are played: they go through al65_wireless_key() like
+ * the real ones, and the queue, the UART and the module do what they always
+ * do. One step per pass of the main loop at the most, none waits. */
+static const struct {
+    uint16_t at_ms;
+    uint16_t keycode;
+    bool     pressed;
+} host_switch_steps[] = {
+    {0, AL_BT2, true},
+    {50, AL_BT2, false},
+    {100, AL_BT1, true},
+    {150, AL_BT1, false},
+};
+static uint8_t  host_switch_step = ARRAY_SIZE(host_switch_steps); // not running
+static uint32_t host_switch_since;
+
+/* Only from BT1, connected. That also keeps a second press from starting it
+ * again: while it runs, and until the module has reported the connection to
+ * BT1 again, the link is not up. */
+void al65_host_switch_test(void) {
+    if (host_switch_step < ARRAY_SIZE(host_switch_steps) || mode != AL65_MODE_BT || saved_bt_host() != MODULE_BT1 || link != LINK_CONNECTED) return;
+    host_switch_step  = 0;
+    host_switch_since = timer_read32();
+}
+
+static void host_switch_test_task(void) {
+    if (host_switch_step >= ARRAY_SIZE(host_switch_steps)) return;
+    if (timer_elapsed32(host_switch_since) < host_switch_steps[host_switch_step].at_ms) return;
+    al65_wireless_key(host_switch_steps[host_switch_step].keycode, host_switch_steps[host_switch_step].pressed);
+    host_switch_step++;
+}
+#endif
+
 /* ---- The host key's LED ---- */
 
 bool al65_wireless_indicator(uint8_t *led, uint8_t *r, uint8_t *g, uint8_t *b) {
@@ -281,6 +318,9 @@ void bluetooth_init(void) {
 
 void bluetooth_task(void) {
     switch_task();
+#ifdef AL65_HOST_SWITCH_TEST
+    host_switch_test_task(); // before the queue is sent on, as a key is
+#endif
     module_task();
     long_press_task();
     keepalive_task();
